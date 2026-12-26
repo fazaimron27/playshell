@@ -1,0 +1,8 @@
+# Build output
+bin/
+
+# SDD scratch (ledger, briefs, reports, review packages)
+.superpowers/
+
+# Logs
+*.log
