@@ -1,18 +1,10 @@
 package store
 
 import (
-	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/jmoiron/sqlx"
 )
-
-// ErrAlreadySaved is returned by Add on either context when a row's url is
-// already present (both tables carry a unique index on url). It is a sentinel
-// so the TUI layer can detect it with errors.Is and show a friendly "already
-// saved" status instead of surfacing a raw SQL constraint error.
-var ErrAlreadySaved = errors.New("already saved")
 
 // Bookmark is a saved YouTube video: its url, title, and channel. It mirrors
 // playmark's Playmark.Bookmarks.Bookmark, which persists the same fields.
@@ -69,12 +61,4 @@ func (s *BookmarkStore) Delete(id int64) error {
 		return fmt.Errorf("delete bookmark %d: %w", id, err)
 	}
 	return nil
-}
-
-// isUniqueViolation reports whether err is a SQLite UNIQUE-constraint failure.
-// SQLite's message for these is stable across drivers ("UNIQUE constraint
-// failed: <table>.<column>"), so a substring check identifies it without
-// coupling this layer to a specific driver's error type.
-func isUniqueViolation(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
