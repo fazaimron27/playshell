@@ -388,7 +388,7 @@ func parsePlaylistLines(output string) []PlaylistContainer {
 		}
 		containers = append(containers, PlaylistContainer{
 			ID:    fields[1],
-			Title: fields[2],
+			Title: title, // the trimmed value the check above accepted
 			URL:   canonical,
 		})
 	}

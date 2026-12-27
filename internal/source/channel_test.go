@@ -144,7 +144,9 @@ func TestParseVideoLinesToleratesShortLines(t *testing.T) {
 	// A 3-field line (no duration/views) and a 2-field legacy line both parse,
 	// defaulting the absent fields to nil/None.
 	output := strings.Join([]string{
-		"a1" + fieldSep + "Status only",
+		// 3 fields: id, title, live status — no duration/views.
+		"a1" + fieldSep + "Status only" + fieldSep + "is_upcoming",
+		// 2 fields: id, title — an older template with no live status.
 		"b2" + fieldSep + "Legacy two fields",
 	}, "\n")
 
@@ -152,8 +154,8 @@ func TestParseVideoLinesToleratesShortLines(t *testing.T) {
 	if len(videos) != 2 {
 		t.Fatalf("parseVideoLines returned %d videos, want 2", len(videos))
 	}
-	if videos[0].ID != "a1" || videos[0].Title != "Status only" || videos[0].Live != None {
-		t.Errorf("3-field video = %+v, want a1/Status only/None", videos[0])
+	if videos[0].ID != "a1" || videos[0].Title != "Status only" || videos[0].Live != Upcoming {
+		t.Errorf("3-field video = %+v, want a1/Status only/Upcoming", videos[0])
 	}
 	if videos[0].Duration != nil || videos[0].Views != nil {
 		t.Errorf("3-field video should have nil Duration/Views, got %+v", videos[0])
@@ -212,6 +214,7 @@ func TestListVideosBuildsFlatPlaylistArgsAndEnriches(t *testing.T) {
 
 	settings := config.DefaultSettings()
 	settings.ChannelLimit = 7
+	settings.SocketTimeout = 11
 	store := NewChannelStore(runner, metadata, nil, settings)
 
 	videos, err := store.ListVideos(context.Background(), "https://www.youtube.com/channel/UCabc", TabVideos)
@@ -220,10 +223,18 @@ func TestListVideosBuildsFlatPlaylistArgsAndEnriches(t *testing.T) {
 	}
 
 	args := runner.recordedArgs()
-	for _, want := range []string{"--flat-playlist", "--print", "--playlist-end", "7", "--socket-timeout"} {
+	for _, want := range []string{"--flat-playlist", "--print"} {
 		if !containsArg(args, want) {
 			t.Errorf("args %v missing %q", args, want)
 		}
+	}
+	// Flag/value pairing, not just presence: a mixed-up flag and its value would
+	// still contain both strings.
+	if got := argValue(args, "--playlist-end"); got != "7" {
+		t.Errorf("--playlist-end value = %q, want %q", got, "7")
+	}
+	if got := argValue(args, "--socket-timeout"); got != "11" {
+		t.Errorf("--socket-timeout value = %q, want %q", got, "11")
 	}
 	if !containsArg(args, videoPrintTemplate) {
 		t.Errorf("args %v missing the print template %q", args, videoPrintTemplate)
@@ -307,7 +318,8 @@ func TestEnrichTitlesFallsBackToFlatTitleOnFailure(t *testing.T) {
 	metadata.titles["https://www.youtube.com/watch?v=ok1"] = "Original ok"
 	metadata.fail["https://www.youtube.com/watch?v=fail1"] = errors.New("oEmbed down")
 
-	store := NewChannelStore(&fakeRunner{}, metadata, NewCache(DefaultMaxEntries), config.DefaultSettings())
+	cache := NewCache(DefaultMaxEntries)
+	store := NewChannelStore(&fakeRunner{}, metadata, cache, config.DefaultSettings())
 	videos := []Video{
 		{ID: "ok1", Title: "Flat ok", URL: "https://www.youtube.com/watch?v=ok1", Live: Ended, Duration: intPtr(300), Views: intPtr(3)},
 		{ID: "fail1", Title: "Flat fail", URL: "https://www.youtube.com/watch?v=fail1", Live: None},
@@ -331,6 +343,16 @@ func TestEnrichTitlesFallsBackToFlatTitleOnFailure(t *testing.T) {
 	}
 	if enriched[1].Author != nil {
 		t.Errorf("failed lookup Author = %q, want nil", *enriched[1].Author)
+	}
+	// A failed lookup is not memoized: a later pass must retry it.
+	if _, ok := cache.Get("title:fail1"); ok {
+		t.Error("failed lookup was cached under title:fail1")
+	}
+	if _, ok := cache.Get("author:fail1"); ok {
+		t.Error("failed lookup was cached under author:fail1")
+	}
+	if _, ok := cache.Get("title:ok1"); !ok {
+		t.Error("successful lookup was not cached under title:ok1")
 	}
 }
 
@@ -443,6 +465,17 @@ func containsArg(args []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// argValue returns the argument following flag, or "" when the flag is absent or
+// has no value.
+func argValue(args []string, flag string) string {
+	for i, arg := range args {
+		if arg == flag && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
 }
 
 func latestArg(args []string) string {
