@@ -6,3 +6,5 @@ bin/
 
 # Logs
 *.log
+# Release tars
+dist/
