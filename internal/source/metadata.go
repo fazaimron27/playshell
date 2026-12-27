@@ -37,16 +37,20 @@ var _ MetadataStore = (*OEmbed)(nil)
 
 // NewOEmbed returns a MetadataStore that fetches video metadata from
 // YouTube's public oEmbed endpoint over client (http.DefaultClient when
-// nil), bounding each request by the configured oembed_timeout_ms
-// (default 4000 ms).
-func NewOEmbed(client *http.Client) MetadataStore {
+// nil), bounding each request by s.OembedTimeoutMs. A non-positive
+// oembed_timeout_ms falls back to the built-in default (4000 ms), so callers
+// may pass their loaded settings or a bare config.Settings{}.
+func NewOEmbed(client *http.Client, s config.Settings) MetadataStore {
 	if client == nil {
 		client = http.DefaultClient
+	}
+	if s.OembedTimeoutMs <= 0 {
+		s.OembedTimeoutMs = config.DefaultSettings().OembedTimeoutMs
 	}
 	return &OEmbed{
 		client:   client,
 		endpoint: oembedEndpoint,
-		timeout:  time.Duration(config.DefaultSettings().OembedTimeoutMs) * time.Millisecond,
+		timeout:  time.Duration(s.OembedTimeoutMs) * time.Millisecond,
 	}
 }
 

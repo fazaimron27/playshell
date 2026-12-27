@@ -151,7 +151,7 @@ func TestOEmbedFetchFallsBackToDefaults(t *testing.T) {
 }
 
 func TestNewOEmbedUsesConfiguredDefaults(t *testing.T) {
-	store := NewOEmbed(nil)
+	store := NewOEmbed(nil, config.Settings{})
 	oembed, ok := store.(*OEmbed)
 	if !ok {
 		t.Fatalf("NewOEmbed returned %T, want *OEmbed", store)
@@ -162,5 +162,16 @@ func TestNewOEmbedUsesConfiguredDefaults(t *testing.T) {
 	want := time.Duration(config.DefaultSettings().OembedTimeoutMs) * time.Millisecond
 	if oembed.timeout != want {
 		t.Errorf("timeout = %v, want %v from config's oembed_timeout_ms default", oembed.timeout, want)
+	}
+}
+
+func TestNewOEmbedHonorsUserSettings(t *testing.T) {
+	settings := config.DefaultSettings()
+	settings.OembedTimeoutMs = 1500
+
+	store := NewOEmbed(nil, settings)
+	oembed := store.(*OEmbed)
+	if want := 1500 * time.Millisecond; oembed.timeout != want {
+		t.Errorf("timeout = %v, want the configured %v", oembed.timeout, want)
 	}
 }
