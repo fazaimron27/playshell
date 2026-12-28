@@ -66,7 +66,7 @@ func (f *Ffplay) Executable() string { return "ffplay" }
 // ffplay with the first URL. A resolution failure is an error. Captions are
 // skipped entirely (see the type doc), so there is no caption stage.
 func (f *Ffplay) Play(ctx context.Context, url string, opts Opts) (Result, error) {
-	opts.Progress(StageResolving)
+	opts.Progress(Event{Kind: EventStage, Stage: StageResolving})
 	urls, err := f.resolve(ctx, url, opts)
 	if err != nil {
 		return Result{Reason: ReasonUnknown}, err
@@ -75,7 +75,7 @@ func (f *Ffplay) Play(ctx context.Context, url string, opts Opts) (Result, error
 		return Result{Reason: ReasonUnknown}, fmt.Errorf("stream resolution failed: yt-dlp returned no stream URL")
 	}
 
-	opts.Progress(StagePlaying)
+	opts.Progress(Event{Kind: EventStage, Stage: StagePlaying})
 	// ffplay takes a single input: the muxed format yields one URL, and any
 	// extras are ignored (no --input-slave equivalent to recombine them).
 	if err := f.launcher(ctx, ffplayPlayArgs(urls[0], opts)); err != nil {
@@ -90,7 +90,7 @@ func (f *Ffplay) Play(ctx context.Context, url string, opts Opts) (Result, error
 // the same arg builder serves both paths, as ffplay's player args are
 // identical for a stream URL and a local file.
 func (f *Ffplay) PlayLocal(ctx context.Context, path string, opts Opts) (Result, error) {
-	opts.Progress(StagePlaying)
+	opts.Progress(Event{Kind: EventStage, Stage: StagePlaying})
 	if err := f.launcher(ctx, ffplayPlayArgs(path, opts)); err != nil {
 		return Result{Reason: ReasonUnknown}, err
 	}

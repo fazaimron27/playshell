@@ -165,13 +165,17 @@ func TestVlcPlayResolvesStreamsAndDownloadsCaptions(t *testing.T) {
 		PlayerClient:    playerClient,
 		Subtitles:       true,
 		SubtitleDefault: "en",
-		Progress:        func(s string) { stages = append(stages, s) },
+		Progress: func(e Event) {
+			if e.Kind == EventStage {
+				stages = append(stages, e.Stage)
+			}
+		},
 	})
 	if err != nil {
 		t.Fatalf("Play: %v", err)
 	}
 	if got.Reason != ReasonUnknown {
-		t.Errorf("Play reason = %q, want %q (end-reason classification lands with the control task)", got.Reason, ReasonUnknown)
+		t.Errorf("Play reason = %q, want %q (end-reason classification lands in Control.finish; a fake launch never reports a position, so unknown is correct)", got.Reason, ReasonUnknown)
 	}
 	if runner.calls < 2 {
 		t.Errorf("caption chain ran %d yt-dlp calls, want probe + download", runner.calls)
@@ -207,7 +211,11 @@ func TestVlcPlaySkipsCaptionChainWhenDisabled(t *testing.T) {
 		Format:       format(1080),
 		PlayerClient: playerClient,
 		Subtitles:    false,
-		Progress:     func(s string) { stages = append(stages, s) },
+		Progress: func(e Event) {
+			if e.Kind == EventStage {
+				stages = append(stages, e.Stage)
+			}
+		},
 	})
 	if err != nil {
 		t.Fatalf("Play: %v", err)
@@ -234,7 +242,7 @@ func TestVlcPlayErrorsWhenResolutionFails(t *testing.T) {
 			return nil
 		},
 	}
-	if _, err := v.Play(context.Background(), "https://youtu.be/x", Opts{Progress: func(string) {}}); err == nil {
+	if _, err := v.Play(context.Background(), "https://youtu.be/x", Opts{Progress: func(Event) {}}); err == nil {
 		t.Error("Play with a failing resolver should return an error")
 	}
 }
@@ -249,7 +257,7 @@ func TestVlcPlayLocal(t *testing.T) {
 		},
 	}
 	title := "Local clip"
-	if _, err := v.PlayLocal(context.Background(), "/media/clip.mp4", Opts{Title: &title, Progress: func(string) {}}); err != nil {
+	if _, err := v.PlayLocal(context.Background(), "/media/clip.mp4", Opts{Title: &title, Progress: func(Event) {}}); err != nil {
 		t.Fatalf("PlayLocal: %v", err)
 	}
 	if !containsArg(launched, "/media/clip.mp4") {

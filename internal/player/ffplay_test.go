@@ -143,13 +143,17 @@ func TestFfplayPlayTakesFirstUrl(t *testing.T) {
 		MaxHeight:    1080,
 		PlayerClient: playerClient,
 		Subtitles:    true, // accepted but ignored: ffplay skips captions
-		Progress:     func(s string) { stages = append(stages, s) },
+		Progress: func(e Event) {
+			if e.Kind == EventStage {
+				stages = append(stages, e.Stage)
+			}
+		},
 	})
 	if err != nil {
 		t.Fatalf("Play: %v", err)
 	}
 	if got.Reason != ReasonUnknown {
-		t.Errorf("Play reason = %q, want %q (end-reason classification lands with the control task)", got.Reason, ReasonUnknown)
+		t.Errorf("Play reason = %q, want %q (end-reason classification lands in Control.finish; a fake launch never reports a position, so unknown is correct)", got.Reason, ReasonUnknown)
 	}
 	if !containsArg(launched, "https://first.example.com/stream.m4v") {
 		t.Errorf("launched args %v missing the first resolved URL", launched)
@@ -173,7 +177,7 @@ func TestFfplayPlayErrorsWhenResolutionFails(t *testing.T) {
 			return nil
 		},
 	}
-	if _, err := f.Play(context.Background(), "https://youtu.be/x", Opts{Progress: func(string) {}}); err == nil {
+	if _, err := f.Play(context.Background(), "https://youtu.be/x", Opts{Progress: func(Event) {}}); err == nil {
 		t.Error("Play with a failing resolver should return an error")
 	}
 }
@@ -189,7 +193,11 @@ func TestFfplayPlayLocal(t *testing.T) {
 	}
 	title := "Local clip"
 	if _, err := f.PlayLocal(context.Background(), "/media/clip.mp4",
-		Opts{Title: &title, Progress: func(s string) { stages = append(stages, s) }}); err != nil {
+		Opts{Title: &title, Progress: func(e Event) {
+			if e.Kind == EventStage {
+				stages = append(stages, e.Stage)
+			}
+		}}); err != nil {
 		t.Fatalf("PlayLocal: %v", err)
 	}
 	if !containsArg(launched, "/media/clip.mp4") {

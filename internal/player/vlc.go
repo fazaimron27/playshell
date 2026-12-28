@@ -26,12 +26,19 @@ import (
 //
 // VLC has both --meta-title and --meta-artist, so Opts.Author is consumed
 // here (unlike mpv and ffplay).
+//
+// Playback runs through Control: VLC exposes its RC interface on an ephemeral
+// loopback port (--extraintf=rc --rc-host=), which Control polls for the
+// position cycle (get_time -> get_length -> status) and asks to `shutdown` —
+// VLC's RC `quit` ends only the control session, not the player.
 type Vlc struct {
 	captions *Captions
 	// resolve runs `yt-dlp -g` and returns the stream URLs. A seam so tests
 	// assert the resolved args without spawning yt-dlp.
 	resolve func(ctx context.Context, url string, opts Opts) ([]string, error)
 	// launcher runs the player with the built args, blocking until exit.
+	// A seam so tests assert the launched args without spawning VLC; it is
+	// installed as Control's launch seam.
 	launcher func(ctx context.Context, args []string) error
 }
 
@@ -63,7 +70,7 @@ func (v *Vlc) Executable() string { return "vlc" }
 // failure is an error; a caption failure is not (the play continues without
 // captions).
 func (v *Vlc) Play(ctx context.Context, url string, opts Opts) (Result, error) {
-	opts.Progress(StageResolving)
+	opts.Progress(Event{Kind: EventStage, Stage: StageResolving})
 	urls, err := v.resolve(ctx, url, opts)
 	if err != nil {
 		return Result{Reason: ReasonUnknown}, err
@@ -71,29 +78,37 @@ func (v *Vlc) Play(ctx context.Context, url string, opts Opts) (Result, error) {
 
 	var subFile string
 	if opts.Subtitles {
-		opts.Progress(StageCaptions)
+		opts.Progress(Event{Kind: EventStage, Stage: StageCaptions})
 		subFile = v.downloadCaptions(ctx, url, opts)
 	}
 	defer Cleanup(subFile)
 
-	opts.Progress(StagePlaying)
-	if err := v.launcher(ctx, vlcPlayArgs(urls, subFile, opts)); err != nil {
-		return Result{Reason: ReasonUnknown}, err
-	}
-	// End-reason classification (completed vs stopped) belongs to the control
-	// socket task; a bare exit carries no reason yet.
-	return Result{Reason: ReasonUnknown}, nil
+	opts.Progress(Event{Kind: EventStage, Stage: StagePlaying})
+	control := NewControl(KindVlc)
+	control.launch = v.launcher
+	return control.Run(ctx, func(endpoint string) []string {
+		return append(vlcControlArgs(endpoint), vlcPlayArgs(urls, subFile, opts)...)
+	}, opts.Progress)
 }
 
 // PlayLocal plays a local media file path. Local files need no yt-dlp flags
 // and no demuxer rewrite (VLC's own demuxers handle the common containers);
 // VLC auto-loads a sidecar .srt/.vtt sitting next to the file.
 func (v *Vlc) PlayLocal(ctx context.Context, path string, opts Opts) (Result, error) {
-	opts.Progress(StagePlaying)
-	if err := v.launcher(ctx, vlcLocalArgs(path, opts)); err != nil {
-		return Result{Reason: ReasonUnknown}, err
-	}
-	return Result{Reason: ReasonUnknown}, nil
+	opts.Progress(Event{Kind: EventStage, Stage: StagePlaying})
+	control := NewControl(KindVlc)
+	control.launch = v.launcher
+	return control.Run(ctx, func(endpoint string) []string {
+		return append(vlcControlArgs(endpoint), vlcLocalArgs(path, opts)...)
+	}, opts.Progress)
+}
+
+// vlcControlArgs exposes VLC's RC interface on the control endpoint Control
+// generated: --no-one-instance keeps an already-running VLC from swallowing
+// the session, and --rc-host binds the socket Control connects to. Mirrors
+// playmark's control_args for the vlc backend.
+func vlcControlArgs(endpoint string) []string {
+	return []string{"--no-one-instance", "--extraintf=rc", "--rc-host=" + endpoint}
 }
 
 // downloadCaptions runs the best-effort caption chain: probe, select,

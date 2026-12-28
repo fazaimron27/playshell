@@ -22,10 +22,16 @@ import (
 //
 // mpv has no artist-override flag, so Opts.Author is ignored here; the title
 // goes through --force-media-title.
+//
+// Playback runs through Control: the player is launched with a unique
+// Unix-socket control endpoint (--input-ipc-server), which carries the JSON
+// IPC quit, the observed properties (time-pos, duration, seekable, pause),
+// and the end-file reason Control classifies the exit from.
 type Mpv struct {
 	captions *Captions
 	// launcher runs the player with the built args, blocking until exit.
-	// A seam so tests assert the launched args without spawning mpv.
+	// A seam so tests assert the launched args without spawning mpv; it is
+	// installed as Control's launch seam.
 	launcher func(ctx context.Context, args []string) error
 }
 
@@ -52,28 +58,28 @@ func (m *Mpv) Executable() string { return "mpv" }
 func (m *Mpv) Play(ctx context.Context, url string, opts Opts) (Result, error) {
 	var subFile string
 	if opts.Subtitles {
-		opts.Progress(StageCaptions)
+		opts.Progress(Event{Kind: EventStage, Stage: StageCaptions})
 		subFile = m.downloadCaptions(ctx, url, opts)
 	}
 	defer Cleanup(subFile)
 
-	opts.Progress(StagePlaying)
-	if err := m.launcher(ctx, playArgs(url, subFile, opts)); err != nil {
-		return Result{Reason: ReasonUnknown}, err
-	}
-	// End-reason classification (completed vs stopped) belongs to the control
-	// socket task; a bare exit carries no reason yet.
-	return Result{Reason: ReasonUnknown}, nil
+	opts.Progress(Event{Kind: EventStage, Stage: StagePlaying})
+	control := NewControl(KindMpv)
+	control.launch = m.launcher
+	return control.Run(ctx, func(endpoint string) []string {
+		return append([]string{"--input-ipc-server=" + endpoint}, playArgs(url, subFile, opts)...)
+	}, opts.Progress)
 }
 
 // PlayLocal plays a local media file path. Local files need no yt-dlp flags;
 // mpv auto-loads a sidecar .srt/.vtt sitting next to the file.
 func (m *Mpv) PlayLocal(ctx context.Context, path string, opts Opts) (Result, error) {
-	opts.Progress(StagePlaying)
-	if err := m.launcher(ctx, localArgs(path, opts)); err != nil {
-		return Result{Reason: ReasonUnknown}, err
-	}
-	return Result{Reason: ReasonUnknown}, nil
+	opts.Progress(Event{Kind: EventStage, Stage: StagePlaying})
+	control := NewControl(KindMpv)
+	control.launch = m.launcher
+	return control.Run(ctx, func(endpoint string) []string {
+		return append([]string{"--input-ipc-server=" + endpoint}, localArgs(path, opts)...)
+	}, opts.Progress)
 }
 
 // downloadCaptions runs the best-effort caption chain: probe, select,

@@ -30,17 +30,59 @@ const (
 )
 
 // Progress stages backends report through Opts.Progress as playback advances.
-// Richer events (positions, chapters, pause, control state) join the contract
-// with the backends that produce them.
+// These are the Stage values of EventStage events.
 const (
 	StageResolving = "resolving"
 	StageCaptions  = "captions"
 	StagePlaying   = "playing"
 )
 
-// ProgressFunc reports a playback stage to the UI. The facade defaults it to a
+// EventKind classifies a progress Event. The contract started stage-only;
+// richer events join it with the subsystems that produce them (Control reports
+// checkpoints, pause transitions, and controllability).
+type EventKind int
+
+const (
+	// EventStage carries a playback stage name in Stage.
+	EventStage EventKind = iota
+	// EventPosition carries the current playhead in PositionMs.
+	EventPosition
+	// EventDuration carries the runtime in DurationMs.
+	EventDuration
+	// EventCheckpoint carries a resume checkpoint to persist (PositionMs and
+	// DurationMs both set).
+	EventCheckpoint
+	// EventClearCheckpoint drops the stored resume checkpoint; no payload.
+	EventClearCheckpoint
+	// EventPaused carries a pause/resume transition in Paused. Only reported
+	// on actual transitions, never for the state playback is already in.
+	EventPaused
+	// EventControl carries controllability in Control (ControlReady or
+	// ControlNone). Exactly one arrives per controllable play.
+	EventControl
+)
+
+// Control values for EventControl events: the player can (ready) or cannot
+// (none) be asked to quit over its control socket.
+const (
+	ControlReady = "ready"
+	ControlNone  = "none"
+)
+
+// Event is one progress report a backend or Control sends through
+// Opts.Progress. Only the fields its Kind names are meaningful.
+type Event struct {
+	Kind       EventKind
+	Stage      string // EventStage
+	PositionMs int64  // EventPosition, EventCheckpoint
+	DurationMs int64  // EventDuration, EventCheckpoint
+	Paused     bool   // EventPaused
+	Control    string // EventControl
+}
+
+// ProgressFunc reports a playback Event to the UI. The facade defaults it to a
 // no-op when unset, so backends may call it unconditionally.
-type ProgressFunc func(stage string)
+type ProgressFunc func(Event)
 
 // Opts holds the resolved playback options a backend receives. The Playback
 // facade fills the config-derived fields from config.Settings; the caller
@@ -68,7 +110,8 @@ type Opts struct {
 	PlayerClient string
 	// SubtitleClient is the yt-dlp client used for caption downloads.
 	SubtitleClient string
-	// Progress reports playback stages; never nil after facade resolution.
+	// Progress reports playback Events (stages, checkpoints, pause, control
+	// state); never nil after facade resolution.
 	Progress ProgressFunc
 	// StartPositionMs is a persisted resume offset; nil starts from the
 	// beginning.
@@ -178,7 +221,7 @@ func (p *Playback) resolve(opts Opts) Opts {
 	resolved.PlayerClient = playerClient
 	resolved.SubtitleClient = subtitleClient
 	if resolved.Progress == nil {
-		resolved.Progress = func(string) {}
+		resolved.Progress = func(Event) {}
 	}
 	return resolved
 }
