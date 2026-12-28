@@ -220,12 +220,14 @@ type Model struct {
 	FilterReturn Mode
 
 	// The local-browsing stack: parent snapshots so Esc restores the exact
-	// directory rows, cursor, and filter.
+	// directory rows, cursor, and filter. LocalRows holds the current
+	// folder's entries, committed by localResult.
 	LocalRoot       *string
 	LocalRootName   *string
 	LocalPath       *string
 	LocalStack      []LocalSnapshot
 	LocalRequestRef string
+	LocalRows       []source.LocalEntry
 
 	// Channel playlist containers: a nested, non-playable browse level whose
 	// cursor/filter survive while one playlist's videos are open.
@@ -262,8 +264,12 @@ type Model struct {
 	// A playable item waiting for the user to resume, start over, or cancel.
 	Resume *source.Video
 
-	// The add-input field's contents.
-	Input string
+	// The add-input field's contents, and the generation refs guarding the
+	// add and bookmark requests so a late result cannot commit over a newer
+	// one.
+	Input              string
+	AddRequestRef      string
+	BookmarkRequestRef string
 
 	// The mode to restore when the help overlay closes.
 	HelpReturn Mode
