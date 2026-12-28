@@ -41,15 +41,18 @@ const (
 	ModeResume                  Mode = "resume"
 )
 
-// View is the base list shown when no overlay owns the screen. playmark keeps
-// four base views; the videos listing is a *mode*, not a view.
-type View string
+// BaseView is the base list shown when no overlay owns the screen. playmark
+// keeps four base views; the videos listing is a *mode*, not a view. (The type
+// is named BaseView, not View: the package's render entry point is the function
+// View(m Model) string, and Go shares one namespace between type and function
+// names.)
+type BaseView string
 
 const (
-	ViewBookmarks     View = "bookmarks"
-	ViewSubscriptions View = "subscriptions"
-	ViewPlaylists     View = "playlists"
-	ViewLocals        View = "locals"
+	ViewBookmarks     BaseView = "bookmarks"
+	ViewSubscriptions BaseView = "subscriptions"
+	ViewPlaylists     BaseView = "playlists"
+	ViewLocals        BaseView = "locals"
 )
 
 // ControlState is how controllable the running player is — exactly one of
@@ -184,7 +187,7 @@ type Model struct {
 	Deps Deps
 
 	// Base browse state.
-	View View
+	View BaseView
 	Mode Mode
 
 	// The four context lists, loaded at boot.

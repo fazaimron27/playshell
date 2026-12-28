@@ -1,0 +1,564 @@
+package tui
+
+import (
+	"fmt"
+	"math"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
+
+	"github.com/fazaimron27/playshell/internal/source"
+)
+
+// This file is the render half of the TUI: View(m) is a pure state -> string
+// function with no side effects and no state transitions, mirroring playmark's
+// Playmark.TUI.View (which returns {widget, rect} pairs for the runtime; here
+// the Bubble Tea program owns the frame). Layout is the same stack playmark
+// assembles: header, body, the input row when a text field is open, the
+// now-playing strip while a player runs, and the footer last.
+//
+// Terminal width is not part of the Model yet, so columns are fixed widths and
+// borders are skipped; width-aware layout arrives when the model carries a
+// tea.WindowSizeMsg.
+
+// Styles. playmark styles its widgets per widget; the same palette is kept
+// here with lipgloss.
+var (
+	headerStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("212"))
+	tableHeadStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("51"))
+	stripStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("51"))
+	warnStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("220"))
+	hintStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
+	inputStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
+
+	// selectedMark is the row marker for the cursor row; plainMark keeps the
+	// other rows' columns aligned under it.
+	selectedMark = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("51")).Render("▶ ")
+	plainMark    = "  "
+)
+
+// View renders the model as the TUI's screen: the header line, the body for
+// the current mode, the input row when a text field is open, the one-row
+// now-playing strip while a player is running, and the footer. Pure — state
+// in, string out.
+//
+// The footer's transient status is rendered here but not armed or cleared
+// here: clearing a status is a state transition (playmark arms a one-shot
+// timer from its subscriptions/1 reconciliation), so it belongs to Update's
+// side of the boundary, not to rendering.
+func View(m Model) string {
+	parts := []string{header(m), body(m)}
+	if row := inputRow(m); row != "" {
+		parts = append(parts, row)
+	}
+	if m.Playing != nil && m.Mode != ModePlaying {
+		parts = append(parts, nowPlayingStrip(m))
+	}
+	parts = append(parts, footer(m))
+	return strings.Join(parts, "\n")
+}
+
+// --- header ---------------------------------------------------------------------
+
+func header(m Model) string {
+	return headerStyle.Render("playshell — " + section(m))
+}
+
+// section names the page in the header: an overlay names itself, browsing a
+// channel's listings keeps the channel as source context, and a local folder
+// keeps its breadcrumb. A confirmation names whatever page staged it, the
+// same re-dispatch body/1 does.
+func section(m Model) string {
+	if m.Mode == ModeConfirm && m.ConfirmReturn != "" && m.ConfirmReturn != ModeConfirm {
+		m.Mode = m.ConfirmReturn
+	}
+	switch m.Mode {
+	case ModeQueueManage:
+		return "Queue"
+	case ModeHistory:
+		return "History"
+	case ModeHelp:
+		return "Help"
+	case ModeExplore, ModeExploreLoading:
+		return "Explore"
+	case ModeSearchInput, ModeSearchLoading, ModeSearchResults, ModeSearchFilter:
+		return "Search"
+	case ModeChannelPlaylists, ModeChannelPlaylistsLoading, ModeChannelPlaylistsFilter:
+		if name := m.ChannelPlaylistChannelName; name != nil && *name != "" {
+			return *name
+		}
+		return "Playlists"
+	}
+	if m.View == ViewLocals && m.LocalPath != nil {
+		return localBreadcrumb(m)
+	}
+	if (showingVideos(m) || m.Mode == ModePlaying) && m.ChannelName != nil && *m.ChannelName != "" {
+		return *m.ChannelName
+	}
+	return viewSection(m.View)
+}
+
+func viewSection(v BaseView) string {
+	switch v {
+	case ViewBookmarks:
+		return "Bookmarks"
+	case ViewSubscriptions:
+		return "Subscriptions"
+	case ViewPlaylists:
+		return "Playlists"
+	case ViewLocals:
+		return "Locals"
+	default:
+		if v != "" {
+			return string(v)
+		}
+		return "Playshell"
+	}
+}
+
+// localBreadcrumb names the folder currently open: the registered root's name
+// (or its basename) with the path below it appended, mirroring playmark's
+// local_breadcrumb/1.
+func localBreadcrumb(m Model) string {
+	rootName := ""
+	switch {
+	case m.LocalRootName != nil && *m.LocalRootName != "":
+		rootName = *m.LocalRootName
+	case m.LocalRoot != nil:
+		rootName = filepath.Base(*m.LocalRoot)
+	}
+	if m.LocalPath == nil {
+		if rootName != "" {
+			return rootName
+		}
+		return "Files"
+	}
+	if m.LocalRoot == nil || *m.LocalPath == *m.LocalRoot {
+		if rootName != "" {
+			return rootName
+		}
+		return filepath.Base(*m.LocalPath)
+	}
+	rel, err := filepath.Rel(*m.LocalRoot, *m.LocalPath)
+	if err != nil {
+		return filepath.Base(*m.LocalPath)
+	}
+	return filepath.Join(rootName, rel)
+}
+
+// showingVideos reports whether the body is a source video list — the videos
+// mode itself, or a filter open over it (FilterReturn names the mode the
+// filter was staged from).
+func showingVideos(m Model) bool {
+	if m.Mode == ModeVideos {
+		return true
+	}
+	return m.Mode == ModeFilter && m.FilterReturn == ModeVideos
+}
+
+// --- body -----------------------------------------------------------------------
+
+// body renders the active mode's content. A confirmation re-dispatches on the
+// mode it will return to — the page it was staged from stays on screen with
+// the prompt in the footer, mirroring playmark's body/1.
+func body(m Model) string {
+	page := m
+	if page.Mode == ModeConfirm && page.ConfirmReturn != "" && page.ConfirmReturn != ModeConfirm {
+		page.Mode = page.ConfirmReturn
+	}
+	switch {
+	case page.Mode == ModePlaying:
+		return nowPlayingPanel(page.Playing)
+	case showingVideos(page):
+		return videosBody(page)
+	default:
+		return baseBody(page)
+	}
+}
+
+// baseBody renders the four base lists. Columns mirror playmark's body/1:
+// bookmarks Title/Channel, subscriptions Channel/URL, playlists
+// Playlist/Channel, locals Name/Directory.
+func baseBody(m Model) string {
+	switch m.View {
+	case ViewBookmarks:
+		rows := make([][]string, 0, len(m.Bookmarks))
+		for _, b := range m.Bookmarks {
+			rows = append(rows, []string{b.Title, b.Channel})
+		}
+		return table([]string{"Title", "Channel"}, rows, []int{48, 28}, m.Selected,
+			`No bookmarks yet. Press "a" to add one.`)
+	case ViewSubscriptions:
+		rows := make([][]string, 0, len(m.Subscriptions))
+		for _, s := range m.Subscriptions {
+			rows = append(rows, []string{s.Name, s.URL})
+		}
+		return table([]string{"Channel", "URL"}, rows, []int{28, 48}, m.Selected,
+			`No subscriptions yet. Press "a" to add a channel.`)
+	case ViewPlaylists:
+		rows := make([][]string, 0, len(m.Playlists))
+		for _, p := range m.Playlists {
+			rows = append(rows, []string{p.Title, p.Channel})
+		}
+		return table([]string{"Playlist", "Channel"}, rows, []int{36, 40}, m.Selected,
+			`No playlists yet. Press "a" to add a YouTube playlist.`)
+	case ViewLocals:
+		rows := make([][]string, 0, len(m.Locals))
+		for _, l := range m.Locals {
+			rows = append(rows, []string{l.Name, l.Path})
+		}
+		return table([]string{"Name", "Directory"}, rows, []int{28, 48}, m.Selected,
+			`No local directories yet. Press "a" to register one.`)
+	default:
+		return warnStyle.Render("No items.")
+	}
+}
+
+// videosBody renders the videos listing in one of three layouts, mirroring
+// playmark's body/1 videos branch: local folders expose Name/Type, the
+// Streams tab badges each row's live status, and every other source list
+// carries the Duration/Views columns.
+func videosBody(m Model) string {
+	switch {
+	case m.View == ViewLocals:
+		rows := make([][]string, 0, len(m.LocalRows))
+		for _, e := range m.LocalRows {
+			rows = append(rows, []string{e.Name, localEntryType(e)})
+		}
+		return table([]string{"Name", "Type"}, rows, []int{60, 10}, m.Selected,
+			"No media files or folders in this directory.")
+	case m.VideoTab == source.TabStreams:
+		rows := make([][]string, 0, len(m.Videos))
+		for _, v := range m.Videos {
+			rows = append(rows, []string{v.Title, liveBadge(v.Live)})
+		}
+		return table([]string{"Title", "Status"}, rows, []int{66, 8}, m.Selected,
+			"No streams in this channel.")
+	default:
+		rows := make([][]string, 0, len(m.Videos))
+		for _, v := range m.Videos {
+			rows = append(rows, videoRow(v))
+		}
+		return table([]string{"Title", "Duration", "Views"}, rows, []int{58, 8, 8}, m.Selected,
+			"No videos in this channel.")
+	}
+}
+
+// table renders rows under a header at fixed column widths, marking the
+// selected row. Cells are padded to their column's width (long cells are
+// truncated with an ellipsis), so columns stay aligned whatever the content.
+func table(headers []string, rows [][]string, widths []int, selected int, empty string) string {
+	if len(rows) == 0 {
+		return warnStyle.Render(empty)
+	}
+	if selected < 0 {
+		selected = 0
+	}
+	if selected >= len(rows) {
+		selected = len(rows) - 1
+	}
+
+	var b strings.Builder
+	b.WriteString(tableHeadStyle.Render(joinRow(headers, widths)) + "\n")
+	for i, row := range rows {
+		mark := plainMark
+		if i == selected {
+			mark = selectedMark
+		}
+		b.WriteString(mark + joinRow(row, widths) + "\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func joinRow(cells []string, widths []int) string {
+	padded := make([]string, 0, len(widths))
+	for i, w := range widths {
+		cell := ""
+		if i < len(cells) {
+			cell = cells[i]
+		}
+		padded = append(padded, padCell(cell, w))
+	}
+	return strings.Join(padded, "  ")
+}
+
+// padCell pads s to width display columns, truncating with an ellipsis when
+// it is longer. Width is measured in display cells so wide runes (CJK, emoji)
+// keep the column aligned.
+func padCell(s string, width int) string {
+	w := runewidth.StringWidth(s)
+	if w > width {
+		return runewidth.Truncate(s, width, "…")
+	}
+	return s + strings.Repeat(" ", width-w)
+}
+
+// --- row helpers -----------------------------------------------------------------
+
+// videoRow renders one video's cells for the playable video lists: Title,
+// Duration, Views. The metadata is read defensively — a source that omits it
+// (nil Duration/Views, or an older row shape) renders a blank cell, never a
+// crash. The live tag is rendered by liveBadge for the Streams tab's Status
+// column.
+func videoRow(v source.Video) []string {
+	return []string{v.Title, formatDuration(v.Duration), formatViews(v.Views)}
+}
+
+// formatDuration renders a runtime in seconds as "M:SS" under an hour and
+// "H:MM:SS" beyond; nil or negative renders blank.
+func formatDuration(secs *int) string {
+	if secs == nil || *secs < 0 {
+		return ""
+	}
+	h, m, s := *secs/3600, (*secs%3600)/60, *secs%60
+	if h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", h, m, s)
+	}
+	return fmt.Sprintf("%d:%02d", m, s)
+}
+
+// formatViews renders a view count compactly: raw under 1K, else one decimal
+// with a K/M/B suffix and a trailing ".0" trimmed (12400 → "12.4K",
+// 4000000 → "4M"); nil or negative renders blank.
+func formatViews(n *int) string {
+	if n == nil || *n < 0 {
+		return ""
+	}
+	v := int64(*n)
+	switch {
+	case v < 1_000:
+		return strconv.Itoa(*n)
+	case v < 1_000_000:
+		return compactViews(v, 1_000, "K")
+	case v < 1_000_000_000:
+		return compactViews(v, 1_000_000, "M")
+	default:
+		return compactViews(v, 1_000_000_000, "B")
+	}
+}
+
+func compactViews(n, unit int64, suffix string) string {
+	scaled := math.Round(float64(n)/float64(unit)*10) / 10
+	return strconv.FormatFloat(scaled, 'f', -1, 64) + suffix
+}
+
+// liveBadge names a video's broadcast state for the Streams tab's Status
+// column. None (a regular upload) renders blank rather than a badge.
+func liveBadge(l source.LiveStatus) string {
+	switch l {
+	case source.Live:
+		return "LIVE"
+	case source.Ended:
+		return "ENDED"
+	case source.Upcoming:
+		return "SOON"
+	default:
+		return ""
+	}
+}
+
+// localEntryType is the Type column of a local folder frame.
+func localEntryType(e source.LocalEntry) string {
+	if e.IsDir {
+		return "Folder"
+	}
+	return "File"
+}
+
+// --- playing ----------------------------------------------------------------------
+
+// nowPlayingStrip is the one-row strip above the footer naming what is
+// playing, shown once the player is up and browsing has resumed. Absent
+// during preparation (ModePlaying), where the body's panel already reports
+// it, and absent when nothing plays.
+//
+// The player is named through the injected seam: the model carries no player
+// name, and Executable() is a pure config read.
+func nowPlayingStrip(m Model) string {
+	p := m.Playing
+	line := "▶ " + orUnknown(p.Title)
+	if p.Author != nil && strings.TrimSpace(*p.Author) != "" {
+		line += " — " + strings.TrimSpace(*p.Author)
+	}
+	if m.Deps.Player != nil {
+		if exe := m.Deps.Player.Executable(); exe != "" {
+			line += "  [" + exe + "]"
+		}
+	}
+	return stripStyle.Render(line)
+}
+
+// nowPlayingPanel is the body during playback preparation: what is playing,
+// who made it, and whether the player can be controlled yet. playmark's panel
+// additionally walks a checklist of play steps; the Go model carries no step
+// list, so the panel stays minimal.
+func nowPlayingPanel(p *Playing) string {
+	if p == nil {
+		return warnStyle.Render("Playing…")
+	}
+	lines := []string{stripStyle.Render("▶ " + orUnknown(p.Title))}
+	if p.Author != nil && strings.TrimSpace(*p.Author) != "" {
+		lines = append(lines, strings.TrimSpace(*p.Author))
+	}
+	lines = append(lines, "control: "+controlLabel(p.Control))
+	if p.Chapters != nil && *p.Chapters > 0 {
+		noun := "chapters"
+		if *p.Chapters == 1 {
+			noun = "chapter"
+		}
+		lines = append(lines, fmt.Sprintf("%d %s", *p.Chapters, noun))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func controlLabel(c ControlState) string {
+	switch c {
+	case ControlReady:
+		return "ready"
+	case ControlNone:
+		return "none"
+	default:
+		return "pending"
+	}
+}
+
+func orUnknown(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "Unknown"
+	}
+	return s
+}
+
+// --- input row ----------------------------------------------------------------------
+
+// inputRow renders the text-field modes: the add input and the filter fields.
+// Empty for modes without one.
+func inputRow(m Model) string {
+	var label string
+	switch m.Mode {
+	case ModeInput:
+		label = inputLabel(m.View)
+	case ModeFilter, ModeSearchFilter, ModeChannelPlaylistsFilter:
+		label = "Filter"
+	case ModeSearchInput:
+		label = "Search YouTube"
+	default:
+		return ""
+	}
+	return inputStyle.Render(label + ": " + m.Input)
+}
+
+func inputLabel(v BaseView) string {
+	switch v {
+	case ViewSubscriptions:
+		return "Add subscription"
+	case ViewPlaylists:
+		return "Add playlist"
+	case ViewLocals:
+		return "Register directory"
+	default:
+		return "Add bookmark"
+	}
+}
+
+// --- footer ------------------------------------------------------------------------
+
+// footer renders the mode's key hints, or the transient status / staged
+// prompt when one is set — both take precedence over the hints, as in
+// playmark's footer_content/1.
+func footer(m Model) string {
+	text, style := footerContent(m)
+	return style.Render(text)
+}
+
+func footerContent(m Model) (string, lipgloss.Style) {
+	if m.Status != nil && *m.Status != "" {
+		return *m.Status, warnStyle
+	}
+	if m.Confirm != nil {
+		return fmt.Sprintf("%s  (y: yes | any other key: cancel)", m.Confirm.Prompt), warnStyle
+	}
+	if m.Resume != nil {
+		return fmt.Sprintf("Resume %q?  (y: resume | n: start over | Esc: cancel)", m.Resume.Title), warnStyle
+	}
+	// With an active filter, the base modes surface the clear/edit keys
+	// instead of the full hint row.
+	if m.Filter != "" && (m.Mode == ModeList || m.Mode == ModeVideos) {
+		return fmt.Sprintf("filtering %q | /: edit | Esc: clear | j/k | Enter: select", m.Filter), hintStyle
+	}
+
+	switch m.Mode {
+	case ModeInput:
+		return "Enter: add | Esc: cancel", hintStyle
+	case ModeFilter:
+		return "type to filter | Enter/Esc: keep | backspace: edit", hintStyle
+	case ModePlaying:
+		return "Preparing playback… (Esc to cancel)", hintStyle
+	case ModeFetching:
+		return "Working… (Esc to cancel)", hintStyle
+	case ModeLoading, ModeChannelPlaylistsLoading, ModeExploreLoading:
+		return "Loading… (Esc to cancel)", hintStyle
+	case ModeSearchLoading:
+		return "Searching… (Esc to cancel)", hintStyle
+	case ModeList:
+		return browseFooter(m.View), hintStyle
+	case ModeVideos:
+		return videoFooter(m), hintStyle
+	case ModeQueueManage:
+		return "j/k | [/]: move | d: remove | c: clear | Enter: play | Esc: back | q: quit", hintStyle
+	case ModeHistory:
+		return "j/k | Enter: replay | e: queue | n: play next | d: remove | c: clear | Esc: back | q: quit", hintStyle
+	case ModeHelp:
+		return "Esc/?: close | q: quit", hintStyle
+	case ModeExplore:
+		return "j/k | Enter: play | b: bookmark | e: queue | n: play next | Esc: back\nQ: queue | H: history | q: quit", hintStyle
+	case ModeSearchInput:
+		return "Enter: search | Esc: back", hintStyle
+	case ModeSearchResults, ModeSearchFilter:
+		return "j/k | Enter: play | b: bookmark | e: queue | n: play next | /: filter | S: new | Esc: back\nQ: queue | H: history | q: quit", hintStyle
+	case ModeChannelPlaylists, ModeChannelPlaylistsFilter:
+		return "j/k | Enter: open | p: save | /: filter | Esc: back\nv: videos | s: streams\nS: search | E: explore | Q: queue | H: history | q: quit", hintStyle
+	case ModeConfirm:
+		return "y: yes | any other key: cancel", hintStyle
+	case ModeResume:
+		return "y: resume | n: start over | Esc: cancel", hintStyle
+	default:
+		return "q: quit", hintStyle
+	}
+}
+
+// browseFooter is the base list footer: the list's own keys over the global
+// row, naming the next view Tab cycles to.
+func browseFooter(v BaseView) string {
+	actions, next := "j/k | a: add | d: del | Enter: play | e: queue | n: play next | /: filter", "Subscriptions"
+	switch v {
+	case ViewSubscriptions:
+		actions, next = "j/k | a: add | d: del | Enter: open | /: filter", "Playlists"
+	case ViewPlaylists:
+		actions, next = "j/k | a: add | d: del | Enter: open | /: filter", "Locals"
+	case ViewLocals:
+		actions, next = "j/k | a: add | d: del | Enter: open | /: filter", "Bookmarks"
+	}
+	return fmt.Sprintf("%s\nS: search | E: explore | Q: queue | H: history | Tab: %s | ?: help | q: quit", actions, next)
+}
+
+// videoFooter is the videos-listing footer. Local files can't be bookmarked
+// (no YouTube URL to look up), so that variant drops the bookmark hint and
+// names `d`, which there deletes the file from disk; a channel listing
+// (ChannelURL set) exposes all three channel tabs.
+func videoFooter(m Model) string {
+	const global = "S: search | E: explore | Q: queue | H: history | ?: help | q: quit"
+	var actions string
+	switch {
+	case m.View == ViewLocals:
+		actions = "j/k | Enter: open/play | e: queue file | d: del file | r: refresh | /: filter | Esc: back"
+	case m.ChannelURL != nil:
+		actions = "j/k | Enter: play | b: bookmark | e: queue | n: play next | /: filter | Esc: back\nv: videos | s: streams | p: playlists"
+	default:
+		actions = "j/k | Enter: play | b: bookmark | e: queue | n: play next | /: filter | Esc: back"
+	}
+	return actions + "\n" + global
+}

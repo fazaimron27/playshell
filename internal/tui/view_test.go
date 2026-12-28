@@ -1,0 +1,437 @@
+package tui
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/fazaimron27/playshell/internal/source"
+	"github.com/fazaimron27/playshell/internal/store"
+)
+
+// --- helpers ------------------------------------------------------------------
+
+func intPtr(n int) *int       { return &n }
+func strPtr(s string) *string { return &s }
+
+// assertContains fails unless every fragment appears in out.
+func assertContains(t *testing.T, out string, wants []string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(out, want) {
+			t.Errorf("View output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// --- formatters -----------------------------------------------------------------
+
+func TestFormatDuration(t *testing.T) {
+	tests := []struct {
+		name string
+		secs *int
+		want string
+	}{
+		{"nil renders blank", nil, ""},
+		{"negative renders blank", intPtr(-5), ""},
+		{"zero", intPtr(0), "0:00"},
+		{"under an hour", intPtr(65), "1:05"},
+		{"just under ten minutes", intPtr(599), "9:59"},
+		{"exactly an hour", intPtr(3600), "1:00:00"},
+		{"hours with remainder", intPtr(3661), "1:01:01"},
+		{"ten hours", intPtr(36000), "10:00:00"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := formatDuration(tt.secs); got != tt.want {
+				t.Errorf("formatDuration = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFormatViews(t *testing.T) {
+	tests := []struct {
+		name string
+		n    *int
+		want string
+	}{
+		{"nil renders blank", nil, ""},
+		{"negative renders blank", intPtr(-1), ""},
+		{"zero", intPtr(0), "0"},
+		{"raw under 1K", intPtr(999), "999"},
+		{"exact thousand", intPtr(1000), "1K"},
+		{"trailing .0 trimmed", intPtr(12000), "12K"},
+		{"one decimal kept", intPtr(12400), "12.4K"},
+		{"rounds up at the boundary", intPtr(999999), "1000K"},
+		{"millions", intPtr(4000000), "4M"},
+		{"millions with decimal", intPtr(1240000), "1.2M"},
+		{"billions", intPtr(1240000000), "1.2B"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := formatViews(tt.n); got != tt.want {
+				t.Errorf("formatViews = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestVideoRow(t *testing.T) {
+	got := videoRow(source.Video{Title: "Talk", Duration: intPtr(125), Views: intPtr(12400)})
+	want := []string{"Talk", "2:05", "12.4K"}
+	if !slices.Equal(got, want) {
+		t.Errorf("videoRow = %q, want %q", got, want)
+	}
+
+	// A source omitting the metadata renders blank cells, never a crash.
+	bare := videoRow(source.Video{Title: "Bare"})
+	wantBare := []string{"Bare", "", ""}
+	if !slices.Equal(bare, wantBare) {
+		t.Errorf("videoRow (bare) = %q, want %q", bare, wantBare)
+	}
+}
+
+func TestLiveBadge(t *testing.T) {
+	tests := []struct {
+		l    source.LiveStatus
+		want string
+	}{
+		{source.Live, "LIVE"},
+		{source.Ended, "ENDED"},
+		{source.Upcoming, "SOON"},
+		{source.None, ""},
+	}
+	for _, tt := range tests {
+		if got := liveBadge(tt.l); got != tt.want {
+			t.Errorf("liveBadge(%v) = %q, want %q", tt.l, got, tt.want)
+		}
+	}
+}
+
+// --- View ------------------------------------------------------------------------
+
+func TestViewVideosListRendersDurationAndViews(t *testing.T) {
+	m := Model{
+		Mode: ModeVideos,
+		Videos: []source.Video{
+			{ID: "v1", Title: "Intro to Go", Duration: intPtr(65), Views: intPtr(12400)},
+			{ID: "v2", Title: "Deep Dive", Duration: intPtr(3661), Views: intPtr(4000000)},
+		},
+	}
+	out := View(m)
+	assertContains(t, out, []string{
+		"Title", "Duration", "Views",
+		"Intro to Go", "1:05", "12.4K",
+		"Deep Dive", "1:01:01", "4M",
+	})
+}
+
+func TestViewNilDurationViewsRenderBlank(t *testing.T) {
+	m := Model{
+		Mode:   ModeVideos,
+		Videos: []source.Video{{ID: "v1", Title: "No Metadata"}},
+	}
+	out := View(m)
+	assertContains(t, out, []string{"No Metadata", "Duration", "Views"})
+	if strings.Contains(out, "0:00") {
+		t.Errorf("nil duration rendered as 0:00:\n%s", out)
+	}
+}
+
+func TestViewStreamsTabShowsLiveStatus(t *testing.T) {
+	m := Model{
+		Mode:     ModeVideos,
+		VideoTab: source.TabStreams,
+		Videos: []source.Video{
+			{ID: "s1", Title: "Live Now", Live: source.Live},
+			{ID: "s2", Title: "Past Stream", Live: source.Ended},
+			{ID: "s3", Title: "Next Stream", Live: source.Upcoming},
+			{ID: "s4", Title: "Regular Upload", Live: source.None},
+		},
+	}
+	out := View(m)
+	assertContains(t, out, []string{
+		"Title", "Status",
+		"Live Now", "LIVE",
+		"Past Stream", "ENDED",
+		"Next Stream", "SOON",
+		"Regular Upload",
+	})
+}
+
+func TestViewLocalFolderRendersNameAndType(t *testing.T) {
+	m := Model{
+		Mode:      ModeVideos,
+		View:      ViewLocals,
+		LocalPath: strPtr("/media/videos"),
+		LocalRows: []source.LocalEntry{
+			{Name: "Talks", Path: "/media/videos/Talks", IsDir: true},
+			{Name: "clip.mp4", Path: "/media/videos/clip.mp4"},
+		},
+	}
+	out := View(m)
+	assertContains(t, out, []string{"Name", "Type", "Talks", "Folder", "clip.mp4", "File"})
+}
+
+func TestViewBaseLists(t *testing.T) {
+	tests := []struct {
+		name  string
+		model Model
+		want  []string
+	}{
+		{
+			"bookmarks",
+			Model{Mode: ModeList, View: ViewBookmarks, Bookmarks: []store.Bookmark{
+				{Title: "Go Talk", Channel: "Gopher"},
+			}},
+			[]string{"Title", "Channel", "Go Talk", "Gopher"},
+		},
+		{
+			"subscriptions",
+			Model{Mode: ModeList, View: ViewSubscriptions, Subscriptions: []store.Subscription{
+				{Name: "Go Channel", URL: "https://youtube.com/@go"},
+			}},
+			[]string{"Channel", "URL", "Go Channel", "https://youtube.com/@go"},
+		},
+		{
+			"playlists",
+			Model{Mode: ModeList, View: ViewPlaylists, Playlists: []store.Playlist{
+				{Title: "Watch Later", Channel: "YT"},
+			}},
+			[]string{"Playlist", "Channel", "Watch Later", "YT"},
+		},
+		{
+			"locals",
+			Model{Mode: ModeList, View: ViewLocals, Locals: []store.Local{
+				{Name: "media", Path: "/media"},
+			}},
+			[]string{"Name", "Directory", "media", "/media"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertContains(t, View(tt.model), tt.want)
+		})
+	}
+}
+
+func TestViewEmptyListShowsHint(t *testing.T) {
+	m := Model{Mode: ModeList, View: ViewBookmarks}
+	assertContains(t, View(m), []string{"No bookmarks yet"})
+}
+
+func TestViewMarksSelectedRow(t *testing.T) {
+	m := Model{
+		Mode:     ModeVideos,
+		Selected: 1,
+		Videos: []source.Video{
+			{ID: "v1", Title: "First"},
+			{ID: "v2", Title: "Second"},
+		},
+	}
+	out := View(m)
+	var marked string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "▶") {
+			marked = line
+		}
+	}
+	if marked == "" {
+		t.Fatalf("no row marked as selected:\n%s", out)
+	}
+	if !strings.Contains(marked, "Second") {
+		t.Errorf("selected row = %q, want the row carrying %q", marked, "Second")
+	}
+}
+
+func TestViewPlayingStrip(t *testing.T) {
+	author := "Go Channel"
+	base := Model{
+		Mode: ModeList,
+		Deps: Deps{Player: fakePlayer{}},
+		Playing: &Playing{
+			Ref:     "r1",
+			Title:   "Strip Video",
+			Author:  &author,
+			Control: ControlReady,
+		},
+	}
+
+	out := View(base)
+	assertContains(t, out, []string{"Strip Video", "Go Channel", "[fakeplayer]"})
+
+	// The strip appears only when a play is running.
+	idle := base
+	idle.Playing = nil
+	out = View(idle)
+	for _, unwanted := range []string{"Strip Video", "[fakeplayer]"} {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("now-playing strip shown with Playing == nil (%q present):\n%s", unwanted, out)
+		}
+	}
+}
+
+func TestViewPlayingModeShowsPanelNotStrip(t *testing.T) {
+	author := "Go Channel"
+	m := Model{
+		Mode: ModePlaying,
+		Deps: Deps{Player: fakePlayer{}},
+		Playing: &Playing{
+			Ref:     "r1",
+			Title:   "Prep Video",
+			Author:  &author,
+			Control: ControlReady,
+		},
+	}
+	out := View(m)
+	assertContains(t, out, []string{"Prep Video", "Go Channel"})
+	if strings.Contains(out, "[fakeplayer]") {
+		t.Errorf("now-playing strip rendered during preparation:\n%s", out)
+	}
+}
+
+func TestViewInputRow(t *testing.T) {
+	m := Model{Mode: ModeInput, View: ViewBookmarks, Input: "https://youtu.be/x"}
+	assertContains(t, View(m), []string{"Add bookmark", "https://youtu.be/x"})
+}
+
+func TestViewHeaderNamesSection(t *testing.T) {
+	tests := []struct {
+		name  string
+		model Model
+		want  string
+	}{
+		{
+			"base view",
+			Model{Mode: ModeList, View: ViewBookmarks},
+			"playshell — Bookmarks",
+		},
+		{
+			"channel name while browsing its videos",
+			Model{Mode: ModeVideos, ChannelName: strPtr("Go Channel")},
+			"playshell — Go Channel",
+		},
+		{
+			"local folder breadcrumb",
+			Model{
+				Mode:          ModeVideos,
+				View:          ViewLocals,
+				LocalRoot:     strPtr("/media"),
+				LocalRootName: strPtr("media"),
+				LocalPath:     strPtr("/media/videos"),
+			},
+			"playshell — media/videos",
+		},
+		{
+			"queue overlay names itself",
+			Model{Mode: ModeQueueManage},
+			"playshell — Queue",
+		},
+		{
+			"search overlay names itself",
+			Model{Mode: ModeSearchResults, View: ViewBookmarks},
+			"playshell — Search",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if out := View(tt.model); !strings.Contains(out, tt.want) {
+				t.Errorf("View output missing %q:\n%s", tt.want, out)
+			}
+		})
+	}
+}
+
+func TestViewFooter(t *testing.T) {
+	tests := []struct {
+		name    string
+		model   Model
+		want    []string
+		notWant []string
+	}{
+		{
+			"list shows browse keys",
+			Model{Mode: ModeList, View: ViewBookmarks},
+			[]string{"a: add", "Tab: Subscriptions", "q: quit"},
+			nil,
+		},
+		{
+			"videos shows play keys",
+			Model{Mode: ModeVideos},
+			[]string{"Enter: play", "Esc: back"},
+			nil,
+		},
+		{
+			"videos over locals shows file keys",
+			Model{Mode: ModeVideos, View: ViewLocals},
+			[]string{"del file", "r: refresh"},
+			nil,
+		},
+		{
+			"channel videos shows tab keys",
+			Model{Mode: ModeVideos, ChannelURL: strPtr("https://youtube.com/@ch")},
+			[]string{"v: videos | s: streams"},
+			nil,
+		},
+		{
+			"input",
+			Model{Mode: ModeInput},
+			[]string{"Enter: add"},
+			nil,
+		},
+		{
+			"filter",
+			Model{Mode: ModeFilter, FilterReturn: ModeList, View: ViewBookmarks},
+			[]string{"type to filter"},
+			nil,
+		},
+		{
+			"playing",
+			Model{Mode: ModePlaying},
+			[]string{"Preparing playback"},
+			nil,
+		},
+		{
+			"confirm prompt",
+			Model{Mode: ModeConfirm, Confirm: &Confirm{Action: "delete", Prompt: `Delete "x"?`}},
+			[]string{`Delete "x"?`, "y: yes"},
+			nil,
+		},
+		{
+			"resume prompt",
+			Model{Mode: ModeResume, Resume: &source.Video{Title: "Old Watch"}},
+			[]string{"Resume", "start over"},
+			nil,
+		},
+		{
+			"status wins over mode hints",
+			Model{Mode: ModeList, View: ViewBookmarks, Status: strPtr("loaded 3 lists")},
+			[]string{"loaded 3 lists"},
+			[]string{"a: add"},
+		},
+		{
+			"queue overlay",
+			Model{Mode: ModeQueueManage},
+			[]string{"d: remove"},
+			nil,
+		},
+		{
+			"help overlay",
+			Model{Mode: ModeHelp},
+			[]string{"Esc/?: close"},
+			nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := View(tt.model)
+			assertContains(t, out, tt.want)
+			for _, unwanted := range tt.notWant {
+				if strings.Contains(out, unwanted) {
+					t.Errorf("View output should not contain %q:\n%s", unwanted, out)
+				}
+			}
+		})
+	}
+}
