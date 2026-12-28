@@ -112,13 +112,13 @@ type Playback struct {
 var _ Player = (*Playback)(nil)
 
 // backendConstructors maps a configured player name to the constructor that
-// builds its backend. mpv is real (task 4.3); the stub entries stand in for
-// VLC and ffplay until tasks 4.4-4.5 land them — each reports its configured
-// name from Executable, so dispatch stays observable, and later tasks replace
-// the entries without touching the facade.
+// builds its backend. mpv (task 4.3) and VLC (task 4.4) are real; the stub
+// entry stands in for ffplay until task 4.5 lands it — it reports its
+// configured name from Executable, so dispatch stays observable, and later
+// tasks replace the entry without touching the facade.
 var backendConstructors = map[string]func(config.Settings) Player{
 	"mpv":    func(s config.Settings) Player { return NewMpv(s) },
-	"vlc":    func(config.Settings) Player { return &stubBackend{name: "vlc"} },
+	"vlc":    func(s config.Settings) Player { return NewVlc(s) },
 	"ffplay": func(config.Settings) Player { return &stubBackend{name: "ffplay"} },
 }
 
@@ -188,8 +188,8 @@ func format(maxHeight int) string {
 	return fmt.Sprintf("bestvideo[height<=%d]+bestaudio/best", maxHeight)
 }
 
-// stubBackend stands in for the real backends until tasks 4.4-4.5 land them.
-// It reports its configured name and returns a clean result without doing IO.
+// stubBackend stands in for the real backend until task 4.5 (ffplay) lands
+// it. It reports its configured name and returns a clean result without IO.
 type stubBackend struct {
 	name string
 }
