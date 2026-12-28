@@ -49,6 +49,10 @@ type ProgressFunc func(stage string)
 type Opts struct {
 	// Format is the yt-dlp format string (see format).
 	Format string
+	// MaxHeight is the configured maximum video height. ffplay forces its own
+	// single muxed format from this (best[height<=N]) because it can't
+	// recombine split renditions.
+	MaxHeight int
 	// Subtitles enables caption downloading at all.
 	Subtitles bool
 	// SubtitleDefault is the first-choice language code for uploader-provided
@@ -112,14 +116,11 @@ type Playback struct {
 var _ Player = (*Playback)(nil)
 
 // backendConstructors maps a configured player name to the constructor that
-// builds its backend. mpv (task 4.3) and VLC (task 4.4) are real; the stub
-// entry stands in for ffplay until task 4.5 lands it — it reports its
-// configured name from Executable, so dispatch stays observable, and later
-// tasks replace the entry without touching the facade.
+// builds its backend.
 var backendConstructors = map[string]func(config.Settings) Player{
 	"mpv":    func(s config.Settings) Player { return NewMpv(s) },
 	"vlc":    func(s config.Settings) Player { return NewVlc(s) },
-	"ffplay": func(config.Settings) Player { return &stubBackend{name: "ffplay"} },
+	"ffplay": func(s config.Settings) Player { return NewFfplay(s) },
 }
 
 // NewPlayback builds the playback facade for playerName ("mpv", "vlc", or
@@ -169,6 +170,7 @@ func (p *Playback) Executable() string { return p.backend.Executable() }
 func (p *Playback) resolve(opts Opts) Opts {
 	resolved := opts
 	resolved.Format = format(p.settings.MaxHeight)
+	resolved.MaxHeight = p.settings.MaxHeight
 	resolved.Subtitles = p.settings.Subtitles
 	resolved.SubtitleDefault = p.settings.SubtitleDefault
 	resolved.SubtitleFallback = p.settings.SubtitleFallback
@@ -183,25 +185,8 @@ func (p *Playback) resolve(opts Opts) Opts {
 
 // format builds the yt-dlp format string for maxHeight: it prefers video up
 // to that height plus best audio, falling back to a single muxed stream. This
-// is the split-rendition format the VLC and ffplay pre-resolve paths use.
+// is the split-rendition format the VLC pre-resolve path uses; ffplay forces
+// its own single muxed format instead (see ffplayMuxedFormat).
 func format(maxHeight int) string {
 	return fmt.Sprintf("bestvideo[height<=%d]+bestaudio/best", maxHeight)
 }
-
-// stubBackend stands in for the real backend until task 4.5 (ffplay) lands
-// it. It reports its configured name and returns a clean result without IO.
-type stubBackend struct {
-	name string
-}
-
-var _ Player = (*stubBackend)(nil)
-
-func (b *stubBackend) Play(_ context.Context, _ string, _ Opts) (Result, error) {
-	return Result{Reason: ReasonUnknown}, nil
-}
-
-func (b *stubBackend) PlayLocal(_ context.Context, _ string, _ Opts) (Result, error) {
-	return Result{Reason: ReasonUnknown}, nil
-}
-
-func (b *stubBackend) Executable() string { return b.name }
