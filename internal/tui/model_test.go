@@ -1,0 +1,183 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/fazaimron27/playshell/internal/player"
+	"github.com/fazaimron27/playshell/internal/store"
+)
+
+// --- fakes ------------------------------------------------------------------
+
+type fakeBookmarkStore struct {
+	bookmarks []store.Bookmark
+	err       error
+}
+
+func (f fakeBookmarkStore) List() ([]store.Bookmark, error) { return f.bookmarks, f.err }
+
+type fakeSubscriptionStore struct {
+	subs []store.Subscription
+	err  error
+}
+
+func (f fakeSubscriptionStore) List() ([]store.Subscription, error) { return f.subs, f.err }
+
+type fakePlaylistStore struct {
+	playlists []store.Playlist
+	err       error
+}
+
+func (f fakePlaylistStore) List() ([]store.Playlist, error) { return f.playlists, f.err }
+
+type fakeLocalStore struct {
+	locals []store.Local
+	err    error
+}
+
+func (f fakeLocalStore) List() ([]store.Local, error) { return f.locals, f.err }
+
+type fakeQueueStore struct {
+	items []store.QueueItem
+	err   error
+}
+
+func (f fakeQueueStore) List() ([]store.QueueItem, error) { return f.items, f.err }
+
+type fakeHistoryStore struct {
+	items []store.HistoryItem
+	err   error
+}
+
+func (f fakeHistoryStore) List() ([]store.HistoryItem, error) { return f.items, f.err }
+
+// --- tests ------------------------------------------------------------------
+
+func TestInitLoadsContextLists(t *testing.T) {
+	bookmarks := []store.Bookmark{{ID: 1, URL: "https://youtu.be/a", Title: "A", Channel: "Ch"}}
+	subs := []store.Subscription{{ID: 1, URL: "https://youtube.com/c/x", Name: "X"}}
+	playlists := []store.Playlist{{ID: 1, URL: "https://youtube.com/playlist?list=P", Title: "P", Channel: "Ch"}}
+	locals := []store.Local{{ID: 1, Path: "/media", Name: "media"}}
+
+	deps := Deps{
+		Bookmarks:     fakeBookmarkStore{bookmarks: bookmarks},
+		Subscriptions: fakeSubscriptionStore{subs: subs},
+		Playlists:     fakePlaylistStore{playlists: playlists},
+		Locals:        fakeLocalStore{locals: locals},
+		Queue:         fakeQueueStore{},
+		History:       fakeHistoryStore{},
+	}
+
+	m, _ := Init(deps)
+
+	if m.View != ViewBookmarks {
+		t.Errorf("View = %v, want ViewBookmarks", m.View)
+	}
+	if m.Mode != ModeList {
+		t.Errorf("Mode = %v, want ModeList", m.Mode)
+	}
+	if len(m.Bookmarks) != 1 || m.Bookmarks[0] != bookmarks[0] {
+		t.Errorf("Bookmarks = %v, want %v", m.Bookmarks, bookmarks)
+	}
+	if len(m.Subscriptions) != 1 || m.Subscriptions[0] != subs[0] {
+		t.Errorf("Subscriptions = %v, want %v", m.Subscriptions, subs)
+	}
+	if len(m.Playlists) != 1 || m.Playlists[0] != playlists[0] {
+		t.Errorf("Playlists = %v, want %v", m.Playlists, playlists)
+	}
+	if len(m.Locals) != 1 || m.Locals[0] != locals[0] {
+		t.Errorf("Locals = %v, want %v", m.Locals, locals)
+	}
+}
+
+func TestInitDefaults(t *testing.T) {
+	m, _ := Init(Deps{
+		Bookmarks:     fakeBookmarkStore{},
+		Subscriptions: fakeSubscriptionStore{},
+		Playlists:     fakePlaylistStore{},
+		Locals:        fakeLocalStore{},
+		Queue:         fakeQueueStore{},
+		History:       fakeHistoryStore{},
+		Player:        fakePlayer{},
+	})
+
+	if m.Playing != nil {
+		t.Errorf("Playing = %v, want nil", m.Playing)
+	}
+	if m.Selected != 0 {
+		t.Errorf("Selected = %d, want 0", m.Selected)
+	}
+	if m.Filter != "" {
+		t.Errorf("Filter = %q, want empty", m.Filter)
+	}
+	if m.Confirm != nil {
+		t.Errorf("Confirm = %v, want nil", m.Confirm)
+	}
+	if m.Status != nil {
+		t.Errorf("Status = %v, want nil", m.Status)
+	}
+	if m.Deps.Player == nil {
+		t.Error("Deps.Player should be carried into the model")
+	}
+}
+
+func TestInitQueueAndHistoryLoaded(t *testing.T) {
+	queue := []store.QueueItem{{ID: 1, Position: 0, Title: "Q", URL: "https://youtu.be/q"}}
+	history := []store.HistoryItem{{ID: 1, Title: "H", URL: "https://youtu.be/h"}}
+
+	m, _ := Init(Deps{
+		Bookmarks:     fakeBookmarkStore{},
+		Subscriptions: fakeSubscriptionStore{},
+		Playlists:     fakePlaylistStore{},
+		Locals:        fakeLocalStore{},
+		Queue:         fakeQueueStore{items: queue},
+		History:       fakeHistoryStore{items: history},
+	})
+
+	if len(m.Queue) != 1 || m.Queue[0] != queue[0] {
+		t.Errorf("Queue = %v, want %v", m.Queue, queue)
+	}
+	if len(m.History) != 1 || m.History[0] != history[0] {
+		t.Errorf("History = %v, want %v", m.History, history)
+	}
+}
+
+func TestInitStoreErrorSurfacedInStatus(t *testing.T) {
+	sentinel := errors.New("db closed")
+
+	m, _ := Init(Deps{
+		Bookmarks:     fakeBookmarkStore{err: sentinel},
+		Subscriptions: fakeSubscriptionStore{},
+		Playlists:     fakePlaylistStore{},
+		Locals:        fakeLocalStore{locals: []store.Local{{ID: 1, Path: "/media", Name: "media"}}},
+		Queue:         fakeQueueStore{},
+		History:       fakeHistoryStore{},
+	})
+
+	if m.Status == nil {
+		t.Fatal("Status = nil, want an error message")
+	}
+	if !strings.Contains(*m.Status, "bookmarks") || !strings.Contains(*m.Status, sentinel.Error()) {
+		t.Errorf("Status = %q, want it to mention bookmarks and %q", *m.Status, sentinel.Error())
+	}
+	if len(m.Bookmarks) != 0 {
+		t.Errorf("Bookmarks = %v, want empty on error", m.Bookmarks)
+	}
+	// A failing store must not take the others down with it.
+	if len(m.Locals) != 1 {
+		t.Errorf("Locals = %v, want the healthy store still loaded", m.Locals)
+	}
+}
+
+type fakePlayer struct{}
+
+func (fakePlayer) Play(ctx context.Context, url string, opts player.Opts) (player.Result, error) {
+	return player.Result{}, nil
+}
+func (fakePlayer) PlayLocal(ctx context.Context, path string, opts player.Opts) (player.Result, error) {
+	return player.Result{}, nil
+}
+func (fakePlayer) Executable() string { return "fakeplayer" }

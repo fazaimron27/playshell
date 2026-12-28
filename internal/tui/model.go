@@ -1,0 +1,337 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/fazaimron27/playshell/internal/player"
+	"github.com/fazaimron27/playshell/internal/source"
+	"github.com/fazaimron27/playshell/internal/store"
+)
+
+// Mode is the TUI's top-level state-machine state. It mirrors playmark's
+// `state.mode` atoms (lib/playmark/tui.ex mount/1); the full set below spans
+// the base browse modes, the channel-playlist / search / explore overlays,
+// and playback preparation. Later tasks wire behaviour to each.
+type Mode string
+
+const (
+	ModeList                    Mode = "list"
+	ModeVideos                  Mode = "videos"
+	ModeFilter                  Mode = "filter"
+	ModeInput                   Mode = "input"
+	ModeConfirm                 Mode = "confirm"
+	ModePlaying                 Mode = "playing"
+	ModeFetching                Mode = "fetching"
+	ModeLoading                 Mode = "loading"
+	ModeChannelPlaylistsLoading Mode = "channel_playlists_loading"
+	ModeChannelPlaylists        Mode = "channel_playlists"
+	ModeChannelPlaylistsFilter  Mode = "channel_playlists_filter"
+	ModeSearchInput             Mode = "search_input"
+	ModeSearchLoading           Mode = "search_loading"
+	ModeSearchResults           Mode = "search_results"
+	ModeSearchFilter            Mode = "search_filter"
+	ModeExplore                 Mode = "explore"
+	ModeExploreLoading          Mode = "explore_loading"
+	ModeHelp                    Mode = "help"
+	ModeHistory                 Mode = "history"
+	ModeQueueManage             Mode = "queue_manage"
+	ModeResume                  Mode = "resume"
+)
+
+// View is the base list shown when no overlay owns the screen. playmark keeps
+// four base views; the videos listing is a *mode*, not a view.
+type View string
+
+const (
+	ViewBookmarks     View = "bookmarks"
+	ViewSubscriptions View = "subscriptions"
+	ViewPlaylists     View = "playlists"
+	ViewLocals        View = "locals"
+)
+
+// ControlState is how controllable the running player is — exactly one of
+// pending (not yet reported), none (no control socket), or ready. The TUI
+// needs it to decide whether a quit can be delivered.
+type ControlState int
+
+const (
+	ControlPending ControlState = iota
+	ControlNone
+	ControlReady
+)
+
+// PresenceState is the Discord Rich Presence badge state for the running
+// play: off (parked), active (card published), or unavailable (Discord down).
+type PresenceState int
+
+const (
+	PresenceOff PresenceState = iota
+	PresenceActive
+	PresenceUnavailable
+)
+
+// Playing describes a play that is preparing or running. nil outside
+// playback. Mirrors playmark's `state.playing` map: ref guards late reports,
+// Control/Presence report controllability and the badge, Chapters/PositionMs
+// fold the progress stages.
+type Playing struct {
+	Ref        string
+	Title      string
+	Author     *string
+	Local      bool
+	Control    ControlState
+	Paused     bool
+	Presence   PresenceState
+	Chapters   *int
+	PositionMs *int64
+	DurationMs *int64
+}
+
+// Confirm is a pending destructive action awaiting y/n confirmation.
+type Confirm struct {
+	Action string
+	Prompt string
+}
+
+// LocalSnapshot is one frame of the local-browsing stack: the directory, its
+// rows, and the cursor/filter to restore when Esc pops it.
+type LocalSnapshot struct {
+	Path   string
+	Rows   []source.LocalEntry
+	Cursor int
+	Filter string
+}
+
+// Deps holds the injected seams — the Go counterpart of playmark's
+// Application.get_env test seams. The TUI defines narrow consumer-side
+// interfaces rather than importing the concrete packages where a seam is
+// needed; the concrete store/source/player types satisfy them.
+type Deps struct {
+	Bookmarks       BookmarkStore
+	Subscriptions   SubscriptionStore
+	Playlists       PlaylistStore
+	Locals          LocalStore
+	Queue           QueueStore
+	History         HistoryStore
+	Channel         ChannelSource
+	Search          SearchSource
+	Explore         ExploreSource
+	YouTubePlaylist YouTubePlaylistSource
+	LocalFiles      LocalFilesSource
+	Metadata        MetadataSource
+	Player          player.Player
+}
+
+// The store seams: each context the TUI reads at boot.
+type BookmarkStore interface {
+	List() ([]store.Bookmark, error)
+}
+
+type SubscriptionStore interface {
+	List() ([]store.Subscription, error)
+}
+
+type PlaylistStore interface {
+	List() ([]store.Playlist, error)
+}
+
+type LocalStore interface {
+	List() ([]store.Local, error)
+}
+
+type QueueStore interface {
+	List() ([]store.QueueItem, error)
+}
+
+type HistoryStore interface {
+	List() ([]store.HistoryItem, error)
+}
+
+// The source seams: the external-read boundary.
+type ChannelSource interface {
+	ListVideos(ctx context.Context, channelURL string, tab source.Tab) ([]source.Video, error)
+	ListPlaylists(ctx context.Context, channelURL string) ([]source.PlaylistContainer, error)
+}
+
+type SearchSource interface {
+	Search(ctx context.Context, query string) ([]source.Video, error)
+}
+
+type ExploreSource interface {
+	Explore(ctx context.Context) ([]source.Video, error)
+}
+
+type YouTubePlaylistSource interface {
+	ListVideos(ctx context.Context, playlistURL string) ([]source.Video, error)
+}
+
+type LocalFilesSource interface {
+	ListEntries(ctx context.Context, dir string) ([]source.LocalEntry, error)
+	Delete(ctx context.Context, dir, name string) error
+}
+
+type MetadataSource interface {
+	Fetch(ctx context.Context, rawURL string) (title, author string, err error)
+}
+
+// Model mirrors playmark's mount/1 state map. Every field maps to a key in
+// that map; the overlay modules own disjoint subsets (see playmark's
+// CLAUDE.md state-ownership invariant).
+type Model struct {
+	Deps Deps
+
+	// Base browse state.
+	View View
+	Mode Mode
+
+	// The four context lists, loaded at boot.
+	Bookmarks     []store.Bookmark
+	Subscriptions []store.Subscription
+	Playlists     []store.Playlist
+	Locals        []store.Local
+
+	// Queue and history store content outright; the modals keep their own
+	// cursor and return mode so opening them doesn't disturb the base cursor.
+	Queue           []store.QueueItem
+	QueueSelected   int
+	QueueReturn     Mode
+	History         []store.HistoryItem
+	HistorySelected int
+	HistoryReturn   Mode
+
+	// The videos listing (channel uploads, playlist entries, local folders).
+	Videos            []source.Video
+	ChannelName       *string
+	ChannelURL        *string
+	VideoTab          source.Tab
+	VideosReturn      Mode
+	ChannelRequestRef string
+
+	// Playlist videos opened from a channel-playlist container.
+	PlaylistReturn     Mode
+	PlaylistRequestRef string
+
+	// Browse cursor and the active incremental filter term.
+	Selected     int
+	Filter       string
+	FilterReturn Mode
+
+	// The local-browsing stack: parent snapshots so Esc restores the exact
+	// directory rows, cursor, and filter.
+	LocalRoot       *string
+	LocalRootName   *string
+	LocalPath       *string
+	LocalStack      []LocalSnapshot
+	LocalRequestRef string
+
+	// Channel playlist containers: a nested, non-playable browse level whose
+	// cursor/filter survive while one playlist's videos are open.
+	ChannelPlaylists           []source.PlaylistContainer
+	ChannelPlaylistSelected    int
+	ChannelPlaylistFilter      string
+	ChannelPlaylistChannelName *string
+	ChannelPlaylistChannelURL  *string
+	ChannelPlaylistsReturn     Mode
+	ChannelPlaylistsRequestRef string
+	ChannelPlaylistSaveRef     string
+
+	// Explore: transient YouTube homepage overlay, rows and cursor separate
+	// from the list underneath.
+	ExploreVideos     []source.Video
+	ExploreSelected   int
+	ExploreReturn     Mode
+	ExploreRequestRef string
+
+	// Search: isolated overlay; its rows, cursor, filter, and request
+	// lifecycle never overwrite the list underneath.
+	SearchVideos     []source.Video
+	SearchSelected   int
+	SearchQuery      string
+	SearchFilter     string
+	SearchReturn     Mode
+	SearchRequestRef string
+
+	// A pending destructive action awaiting confirmation, and the mode to
+	// restore after.
+	Confirm       *Confirm
+	ConfirmReturn Mode
+
+	// A playable item waiting for the user to resume, start over, or cancel.
+	Resume *source.Video
+
+	// The add-input field's contents.
+	Input string
+
+	// The mode to restore when the help overlay closes.
+	HelpReturn Mode
+
+	// The mode to restore when a fetch/load state opened over a list closes.
+	LoadingReturn Mode
+
+	// Playback and transient footer status.
+	Playing *Playing
+	Status  *string
+}
+
+// Init builds the initial Model, loading the context lists from the stores
+// synchronously — the Go mirror of playmark's mount/1, which loads them at
+// boot. Heavy work (channel listings, search, playback) stays async and is
+// spawned by later tasks. A failing store surfaces as a footer Status
+// message rather than aborting startup: the remaining lists still load, and
+// the user sees why a list is empty. The returned tea.Cmd is nil — nothing
+// asynchronous happens at boot.
+func Init(deps Deps) (Model, tea.Cmd) {
+	m := Model{
+		Deps: deps,
+		View: ViewBookmarks,
+		Mode: ModeList,
+	}
+
+	steps := []struct {
+		name string
+		load func() error
+	}{
+		{"bookmarks", func() error {
+			b, err := deps.Bookmarks.List()
+			m.Bookmarks = b
+			return err
+		}},
+		{"subscriptions", func() error {
+			s, err := deps.Subscriptions.List()
+			m.Subscriptions = s
+			return err
+		}},
+		{"playlists", func() error {
+			p, err := deps.Playlists.List()
+			m.Playlists = p
+			return err
+		}},
+		{"locals", func() error {
+			l, err := deps.Locals.List()
+			m.Locals = l
+			return err
+		}},
+		{"queue", func() error {
+			q, err := deps.Queue.List()
+			m.Queue = q
+			return err
+		}},
+		{"history", func() error {
+			h, err := deps.History.List()
+			m.History = h
+			return err
+		}},
+	}
+
+	for _, step := range steps {
+		if err := step.load(); err != nil && m.Status == nil {
+			msg := fmt.Sprintf("failed to load %s: %v", step.name, err)
+			m.Status = &msg
+		}
+	}
+
+	return m, nil
+}
