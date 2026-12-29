@@ -1,0 +1,52 @@
+package tui
+
+import (
+	"os"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// Run boots the Bubble Tea program and blocks until the user quits. It is the
+// single entry point the binary calls: the model, update loop, and view are
+// already built (model.go, update.go, view.go); this wires them into a
+// program and runs it.
+//
+// Program options are variadic so tests can drive the program with test
+// doubles (tea.WithInput / tea.WithOutput) instead of the terminal. When the
+// caller passes none, Run defaults to stdin/stdout.
+func Run(deps Deps, opts ...tea.ProgramOption) error {
+	model, cmd := Init(deps)
+	if len(opts) == 0 {
+		opts = append(opts, tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout))
+	}
+	p := tea.NewProgram(program{Model: model, initCmd: cmd}, opts...)
+	_, err := p.Run()
+	return err
+}
+
+// program adapts Model to tea.Model: Bubble Tea's contract wants Init() Cmd,
+// Update(Msg) (Model, Cmd), and View() string as *methods* on one value, while
+// this package keeps Init and View as package-level functions taking the
+// model. The wrapper carries the boot command from Init so the program can
+// return it on its first Init call.
+type program struct {
+	Model
+
+	initCmd tea.Cmd
+}
+
+var _ tea.Model = program{}
+
+// Init returns the command Init(deps) produced at boot (nil in practice —
+// nothing asynchronous happens at boot).
+func (p program) Init() tea.Cmd { return p.initCmd }
+
+// Update delegates to Model.Update, rewrapping the returned model so the
+// program keeps its tea.Model identity across updates.
+func (p program) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m, cmd := p.Model.Update(msg)
+	return program{Model: m, initCmd: p.initCmd}, cmd
+}
+
+// View renders the model through the package's pure View function.
+func (p program) View() string { return View(p.Model) }
