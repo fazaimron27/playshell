@@ -18,6 +18,10 @@ type fakeBookmarkStore struct {
 }
 
 func (f fakeBookmarkStore) List() ([]store.Bookmark, error) { return f.bookmarks, f.err }
+func (f fakeBookmarkStore) Add(url, title, channel string) (store.Bookmark, error) {
+	return store.Bookmark{ID: 1, URL: url, Title: title, Channel: channel}, nil
+}
+func (f fakeBookmarkStore) Delete(id int64) error { return nil }
 
 type fakeSubscriptionStore struct {
 	subs []store.Subscription
@@ -25,6 +29,10 @@ type fakeSubscriptionStore struct {
 }
 
 func (f fakeSubscriptionStore) List() ([]store.Subscription, error) { return f.subs, f.err }
+func (f fakeSubscriptionStore) Add(url, name string) (store.Subscription, error) {
+	return store.Subscription{ID: 1, URL: url, Name: name}, nil
+}
+func (f fakeSubscriptionStore) Delete(id int64) error { return nil }
 
 type fakePlaylistStore struct {
 	playlists []store.Playlist
@@ -32,6 +40,10 @@ type fakePlaylistStore struct {
 }
 
 func (f fakePlaylistStore) List() ([]store.Playlist, error) { return f.playlists, f.err }
+func (f fakePlaylistStore) Add(url, title, channel string) (store.Playlist, error) {
+	return store.Playlist{ID: 1, URL: url, Title: title, Channel: channel}, nil
+}
+func (f fakePlaylistStore) Delete(id int64) error { return nil }
 
 type fakeLocalStore struct {
 	locals []store.Local
@@ -39,6 +51,10 @@ type fakeLocalStore struct {
 }
 
 func (f fakeLocalStore) List() ([]store.Local, error) { return f.locals, f.err }
+func (f fakeLocalStore) Add(path, name string) (store.Local, error) {
+	return store.Local{ID: 1, Path: path, Name: name}, nil
+}
+func (f fakeLocalStore) Delete(id int64) error { return nil }
 
 type fakeQueueStore struct {
 	items []store.QueueItem

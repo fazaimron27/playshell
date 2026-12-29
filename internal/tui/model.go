@@ -79,12 +79,14 @@ const (
 // Playing describes a play that is preparing or running. nil outside
 // playback. Mirrors playmark's `state.playing` map: ref guards late reports,
 // Control/Presence report controllability and the badge, Chapters/PositionMs
-// fold the progress stages.
+// fold the progress stages. ReturnMode is the mode the browse core was in
+// when the play started — where an ended play restores the user to.
 type Playing struct {
 	Ref        string
 	Title      string
 	Author     *string
 	Local      bool
+	ReturnMode Mode
 	Control    ControlState
 	Paused     bool
 	Presence   PresenceState
@@ -128,21 +130,32 @@ type Deps struct {
 	Player          player.Player
 }
 
-// The store seams: each context the TUI reads at boot.
+// The store seams: each context the TUI reads at boot and writes through the
+// browse core. The write methods mirror playmark's context modules
+// (add/delete per context); signatures follow the concrete stores in
+// internal/store, which the real implementations satisfy.
 type BookmarkStore interface {
 	List() ([]store.Bookmark, error)
+	Add(url, title, channel string) (store.Bookmark, error)
+	Delete(id int64) error
 }
 
 type SubscriptionStore interface {
 	List() ([]store.Subscription, error)
+	Add(url, name string) (store.Subscription, error)
+	Delete(id int64) error
 }
 
 type PlaylistStore interface {
 	List() ([]store.Playlist, error)
+	Add(url, title, channel string) (store.Playlist, error)
+	Delete(id int64) error
 }
 
 type LocalStore interface {
 	List() ([]store.Local, error)
+	Add(path, name string) (store.Local, error)
+	Delete(id int64) error
 }
 
 type QueueStore interface {
@@ -231,6 +244,11 @@ type Model struct {
 	LocalStack      []LocalSnapshot
 	LocalRequestRef string
 	LocalRows       []source.LocalEntry
+
+	// PendingRefresh records the cursor/filter a local `r` re-read restores
+	// after its commit (playmark's local_pending refresh fields). nil for an
+	// ordinary open.
+	PendingRefresh *localRefresh
 
 	// Channel playlist containers: a nested, non-playable browse level whose
 	// cursor/filter survive while one playlist's videos are open.
