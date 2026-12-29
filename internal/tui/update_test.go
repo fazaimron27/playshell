@@ -198,7 +198,7 @@ func browseModel(t *testing.T, deps Deps) Model {
 		deps.Locals = fakeLocalStore{locals: []store.Local{{ID: 1, Path: "/media", Name: "media"}}}
 	}
 	if deps.Queue == nil {
-		deps.Queue = fakeQueueStore{}
+		deps.Queue = &fakeQueueStore{}
 	}
 	if deps.History == nil {
 		deps.History = fakeHistoryStore{}
@@ -226,6 +226,11 @@ func pressRunes(t *testing.T, m Model, s string) Model {
 // runCmd invokes a returned command and unwraps a tea.Batch to its first
 // message: the browse handlers batch the spawned work with the status
 // self-clear arm, and the first command is the one carrying the result.
+// runCmd invokes a returned command and unwraps a tea.Batch by scanning its
+// commands for one that delivers a message — the batch's ordering carries no
+// guarantee (Batch runs concurrently), so element 0 is not a safe pick. When
+// several commands deliver messages, the first scan hit wins; tests pin one
+// expected type, so the scan is deterministic for what they assert.
 func runCmd(t *testing.T, cmd tea.Cmd) tea.Msg {
 	t.Helper()
 	if cmd == nil {
@@ -236,7 +241,14 @@ func runCmd(t *testing.T, cmd tea.Cmd) tea.Msg {
 		if len(batch) == 0 {
 			t.Fatal("empty batch")
 		}
-		msg = batch[0]()
+		for _, sub := range batch {
+			msg = sub()
+			if _, isTick := msg.(statusClearMsg); !isTick {
+				return msg
+			}
+		}
+		// Every command was the status self-clear arm; return the last.
+		return msg
 	}
 	return msg
 }
@@ -1107,7 +1119,7 @@ func TestEscPlayingCancelsPlay(t *testing.T) {
 	}
 }
 
-func TestEscFromFetchingKeepsAddRequest(t *testing.T) {
+func TestEscFromFetchingInvalidatesAddRequest(t *testing.T) {
 	bm := &recordingBookmarkStore{}
 	m := browseModel(t, Deps{Bookmarks: bm})
 	m, _ = m.Update(key("a"))
@@ -1116,6 +1128,7 @@ func TestEscFromFetchingKeepsAddRequest(t *testing.T) {
 	if m.Mode != ModeFetching {
 		t.Fatalf("Mode = %v, want ModeFetching", m.Mode)
 	}
+	addRef := m.AddRequestRef
 
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if m.Mode != ModeList {
@@ -1124,13 +1137,17 @@ func TestEscFromFetchingKeepsAddRequest(t *testing.T) {
 	if m.Status == nil || *m.Status != "Canceled" {
 		t.Errorf("Status = %v, want Canceled", m.Status)
 	}
+	if m.AddRequestRef != "" {
+		t.Errorf("AddRequestRef = %q, want invalidated on cancel", m.AddRequestRef)
+	}
 
-	// The untracked add task still reports; the result must commit without
-	// disturbing the list it already left.
-	msg := addResult{Ref: m.AddRequestRef, Err: nil}
+	// The add task is untracked and keeps running, but its ref was dropped:
+	// the late result must fail the stale-ref guard and leave the restored
+	// list untouched (Esc means "drop whatever the abandoned task reports").
+	msg := addResult{Ref: addRef, Err: nil}
 	m, _ = m.Update(msg)
-	if m.Mode != ModeList || m.Status == nil {
-		t.Errorf("late add result: mode=%v status=%v", m.Mode, m.Status)
+	if m.Status == nil || *m.Status != "Canceled" {
+		t.Errorf("late add result committed: status=%v, want the Canceled status kept", m.Status)
 	}
 }
 
@@ -1192,10 +1209,14 @@ func TestStaleStatusClearDoesNotClobber(t *testing.T) {
 // --- queue enqueue --------------------------------------------------------------
 
 func TestKeyEnqueueTailAndNext(t *testing.T) {
-	m := browseModel(t, Deps{Bookmarks: fakeBookmarkStore{bookmarks: []store.Bookmark{
-		{ID: 1, URL: "u1", Title: "A"},
-		{ID: 2, URL: "u2", Title: "B"},
-	}}})
+	q := &fakeQueueStore{}
+	m := browseModel(t, Deps{
+		Bookmarks: fakeBookmarkStore{bookmarks: []store.Bookmark{
+			{ID: 1, URL: "u1", Title: "A"},
+			{ID: 2, URL: "u2", Title: "B"},
+		}},
+		Queue: q,
+	})
 
 	m, _ = m.Update(key("e"))
 	if len(m.Queue) != 1 || m.Queue[0].Title != "A" || !strings.Contains(statusText(m), "Queued") {
@@ -1212,6 +1233,13 @@ func TestKeyEnqueueTailAndNext(t *testing.T) {
 	}
 	if m.Queue[0].Local {
 		t.Error("bookmarks enqueue with local false")
+	}
+	// The write path fired through the store seam, not just the model.
+	if len(q.enqueued) != 2 {
+		t.Errorf("store enqueued = %+v, want two writes (tail + next)", q.enqueued)
+	}
+	if q.enqueued[0].URL != "u1" || q.enqueued[1].URL != "u2" {
+		t.Errorf("store enqueued urls = %v, want [u1 u2]", []string{q.enqueued[0].URL, q.enqueued[1].URL})
 	}
 }
 

@@ -160,6 +160,11 @@ type LocalStore interface {
 
 type QueueStore interface {
 	List() ([]store.QueueItem, error)
+	// Enqueue tail-appends an item at max(position)+1; EnqueueNext appends
+	// then promotes it to just after the head. Signatures mirror the concrete
+	// store in internal/store/queue.go.
+	Enqueue(item store.QueueItem) (store.QueueItem, error)
+	EnqueueNext(item store.QueueItem) (store.QueueItem, error)
 }
 
 type HistoryStore interface {

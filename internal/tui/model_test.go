@@ -56,12 +56,38 @@ func (f fakeLocalStore) Add(path, name string) (store.Local, error) {
 }
 func (f fakeLocalStore) Delete(id int64) error { return nil }
 
+// fakeQueueStore accumulates enqueued items so tests can assert the write
+// path fired; the in-memory items list is appended alongside.
 type fakeQueueStore struct {
-	items []store.QueueItem
-	err   error
+	items    []store.QueueItem
+	err      error
+	enqueued []store.QueueItem
+	nextNext []store.QueueItem
 }
 
-func (f fakeQueueStore) List() ([]store.QueueItem, error) { return f.items, f.err }
+func (f *fakeQueueStore) List() ([]store.QueueItem, error) { return f.items, f.err }
+func (f *fakeQueueStore) Enqueue(item store.QueueItem) (store.QueueItem, error) {
+	if f.err != nil {
+		return store.QueueItem{}, f.err
+	}
+	item.ID = int64(len(f.enqueued) + 1)
+	f.enqueued = append(f.enqueued, item)
+	f.items = append(f.items, item)
+	return item, nil
+}
+func (f *fakeQueueStore) EnqueueNext(item store.QueueItem) (store.QueueItem, error) {
+	if f.err != nil {
+		return store.QueueItem{}, f.err
+	}
+	item.ID = int64(len(f.enqueued) + 1)
+	f.enqueued = append(f.enqueued, item)
+	// Mirror the real store: append, then promote to just after the head.
+	f.items = append(f.items, item)
+	if len(f.items) > 1 {
+		f.items[1], f.items[len(f.items)-1] = f.items[len(f.items)-1], f.items[1]
+	}
+	return item, nil
+}
 
 type fakeHistoryStore struct {
 	items []store.HistoryItem
@@ -83,7 +109,7 @@ func TestInitLoadsContextLists(t *testing.T) {
 		Subscriptions: fakeSubscriptionStore{subs: subs},
 		Playlists:     fakePlaylistStore{playlists: playlists},
 		Locals:        fakeLocalStore{locals: locals},
-		Queue:         fakeQueueStore{},
+		Queue:         &fakeQueueStore{},
 		History:       fakeHistoryStore{},
 	}
 
@@ -115,7 +141,7 @@ func TestInitDefaults(t *testing.T) {
 		Subscriptions: fakeSubscriptionStore{},
 		Playlists:     fakePlaylistStore{},
 		Locals:        fakeLocalStore{},
-		Queue:         fakeQueueStore{},
+		Queue:         &fakeQueueStore{},
 		History:       fakeHistoryStore{},
 		Player:        fakePlayer{},
 	})
@@ -149,7 +175,7 @@ func TestInitQueueAndHistoryLoaded(t *testing.T) {
 		Subscriptions: fakeSubscriptionStore{},
 		Playlists:     fakePlaylistStore{},
 		Locals:        fakeLocalStore{},
-		Queue:         fakeQueueStore{items: queue},
+		Queue:         &fakeQueueStore{items: queue},
 		History:       fakeHistoryStore{items: history},
 	})
 
@@ -169,7 +195,7 @@ func TestInitStoreErrorSurfacedInStatus(t *testing.T) {
 		Subscriptions: fakeSubscriptionStore{},
 		Playlists:     fakePlaylistStore{},
 		Locals:        fakeLocalStore{locals: []store.Local{{ID: 1, Path: "/media", Name: "media"}}},
-		Queue:         fakeQueueStore{},
+		Queue:         &fakeQueueStore{},
 		History:       fakeHistoryStore{},
 	})
 

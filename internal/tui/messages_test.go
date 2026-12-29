@@ -18,7 +18,7 @@ func testModel(t *testing.T) Model {
 		Subscriptions: fakeSubscriptionStore{},
 		Playlists:     fakePlaylistStore{},
 		Locals:        fakeLocalStore{},
-		Queue:         fakeQueueStore{},
+		Queue:         &fakeQueueStore{},
 		History:       fakeHistoryStore{},
 	})
 	return m

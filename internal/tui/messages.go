@@ -202,10 +202,3 @@ func cancelPlay(m Model) Model {
 	m.Playing = nil
 	return m
 }
-
-// commitError surfaces a failed request as the transient footer status.
-func commitError(m Model, err error) Model {
-	msg := err.Error()
-	m.Status = &msg
-	return m
-}

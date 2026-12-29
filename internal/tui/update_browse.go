@@ -167,13 +167,23 @@ func playSelected(m Model) (Model, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
-	local := m.View == ViewLocals
-	play := playItem{
+	if m.View == ViewLocals {
+		// A local entry is a real path handed straight to the player; the
+		// generic builder assumes a YouTube URL, so the local flag forks it.
+		return startPlay(m, playItem{
+			Title:  item.Title,
+			URL:    item.URL,
+			Local:  true,
+			Author: itemAuthor(item.Value),
+		})
+	}
+	// The shared builder keeps this path and every other YouTube-row play
+	// path (videos, search, explore in later tasks) on one item shape.
+	play := playableVideo(source.Video{
 		Title:  item.Title,
 		URL:    item.URL,
-		Local:  local,
 		Author: itemAuthor(item.Value),
-	}
+	})
 	return startPlay(m, play)
 }
 
@@ -648,9 +658,8 @@ func switchTab(m Model, tab source.Tab) (Model, tea.Cmd) {
 	if m.ChannelName != nil {
 		name = *m.ChannelName
 	}
-	// Set VideoTab before the spawn: the spawned task captures m and the
-	// commit reads the tab back off it. The fetch is deferred through a tea.Cmd
-	// so the spawned task sees the updated tab when it runs.
+	// Set VideoTab before the spawn: the spawn closure captures m, and the
+	// commit reads the tab back off it.
 	m.VideoTab = tab
 	ref := newRef()
 	m.ChannelRequestRef = ref
@@ -708,8 +717,11 @@ func openChannelPlaylistsLevel(m Model) (Model, tea.Cmd) {
 }
 
 // enqueueSelected appends the selected video or local file to the playback
-// queue — the tail (e) or the head (n) — carrying its local flag (playmark's
-// enqueue_selected/2, minimal form: the row goes into the in-memory Queue).
+// queue — the tail (e) or the head (n) — carrying its local flag
+// (playmark's enqueue_selected/2). The write goes through the store seam
+// (Deps.Queue.Enqueue/EnqueueNext) and the in-memory copy is re-read, so an
+// enqueued item survives a quit and the Phase 6 queue modal has something
+// persistent to manage.
 func enqueueSelected(m Model, next bool) (Model, tea.Cmd) {
 	row, ok := selectedRow(m)
 	if !ok {
@@ -723,13 +735,22 @@ func enqueueSelected(m Model, next bool) (Model, tea.Cmd) {
 		Author: item.Author,
 		Local:  item.Local,
 	}
-	m.Queue = append(m.Queue, qi)
-	if next && len(m.Queue) > 1 {
-		// Promote the new row to just after the head by swapping it up.
-		m.Queue[1], m.Queue[len(m.Queue)-1] = m.Queue[len(m.Queue)-1], m.Queue[1]
+
+	var err error
+	if next {
+		_, err = m.Deps.Queue.EnqueueNext(qi)
+	} else {
+		_, err = m.Deps.Queue.Enqueue(qi)
 	}
-	status := "Queued " + item.Title
-	return setStatus(m, status)
+	if err != nil {
+		return setStatus(m, "Could not queue: "+err.Error())
+	}
+	queue, err := m.Deps.Queue.List()
+	if err != nil {
+		return setStatus(m, "Could not reload queue: "+err.Error())
+	}
+	m.Queue = queue
+	return setStatus(m, "Queued "+item.Title)
 }
 
 // bookmarkSelectedVideo bookmarks the selected video row through oEmbed
@@ -1005,10 +1026,11 @@ func moveChannelPlaylistsJump(m Model, target jumpTarget) Model {
 // the YouTubePlaylist source (playmark's load_channel_playlist_videos/1).
 func loadChannelPlaylistVideos(m Model) (Model, tea.Cmd) {
 	playlists := visibleChannelPlaylists(m)
-	if m.ChannelPlaylistSelected >= len(playlists) {
+	idx := clampIndex(m.ChannelPlaylistSelected, len(playlists))
+	if len(playlists) == 0 {
 		return m, nil
 	}
-	playlist := playlists[m.ChannelPlaylistSelected]
+	playlist := playlists[idx]
 	title := playlist.Title
 	url := playlist.URL
 	m.ChannelName = &title
@@ -1024,10 +1046,11 @@ func saveChannelPlaylist(m Model) (Model, tea.Cmd) {
 		return m, nil
 	}
 	playlists := visibleChannelPlaylists(m)
-	if m.ChannelPlaylistSelected >= len(playlists) {
+	idx := clampIndex(m.ChannelPlaylistSelected, len(playlists))
+	if len(playlists) == 0 {
 		return m, nil
 	}
-	playlist := playlists[m.ChannelPlaylistSelected]
+	playlist := playlists[idx]
 	title := playlist.Title
 	url := playlist.URL
 	channel := ""
@@ -1129,7 +1152,11 @@ func handleFetchCancelKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	}
 	switch m.Mode {
 	case ModeFetching:
-		// The untracked add keeps running; the late result commits by ref.
+		// The add task keeps running (nothing kills it), but its ref is
+		// invalidated like every other request's: Esc means "drop whatever
+		// the abandoned task eventually reports", so a late addResult fails
+		// the stale-ref guard instead of committing over the restored list.
+		m.AddRequestRef = ""
 		m.Mode = ModeList
 	case ModeChannelPlaylistsLoading:
 		m.ChannelPlaylistsRequestRef = ""
