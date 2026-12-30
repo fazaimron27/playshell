@@ -435,3 +435,36 @@ func TestViewFooter(t *testing.T) {
 		})
 	}
 }
+
+func TestViewSearchResultsRendersRows(t *testing.T) {
+	m := Model{
+		Mode: ModeSearchResults,
+		SearchVideos: []source.Video{
+			{ID: "s1", Title: "Elixir Explained", Duration: intPtr(600), Views: intPtr(5000)},
+			{ID: "s2", Title: "OTP Deep Dive"},
+		},
+		SearchSelected: 1,
+	}
+	out := View(m)
+	assertContains(t, out, []string{
+		"Search",
+		"Title", "Duration", "Views",
+		"Elixir Explained", "10:00", "5K",
+		"OTP Deep Dive",
+	})
+}
+
+func TestViewExploreRendersRows(t *testing.T) {
+	m := Model{
+		Mode: ModeExplore,
+		ExploreVideos: []source.Video{
+			{ID: "e1", Title: "Trending Video", Duration: intPtr(185), Views: intPtr(1200000)},
+		},
+	}
+	out := View(m)
+	assertContains(t, out, []string{
+		"Explore",
+		"Title", "Duration", "Views",
+		"Trending Video", "3:05", "1.2M",
+	})
+}

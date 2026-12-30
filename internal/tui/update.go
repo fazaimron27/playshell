@@ -72,23 +72,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case localResult:
 		return m.commitLocalResult(msg)
 	case searchResult:
-		if msg.Ref != m.SearchRequestRef {
-			return m, nil
-		}
-		if msg.Err != nil {
-			return setStatus(m, msg.Err.Error())
-		}
-		m.SearchVideos = msg.Videos
-		return m, nil
+		return m.commitSearchResult(msg)
 	case exploreResult:
-		if msg.Ref != m.ExploreRequestRef {
-			return m, nil
-		}
-		if msg.Err != nil {
-			return setStatus(m, msg.Err.Error())
-		}
-		m.ExploreVideos = msg.Videos
-		return m, nil
+		return m.commitExploreResult(msg)
 	case addResult:
 		return m.commitAddResult(msg)
 	case bookmarkResult:
@@ -115,10 +101,26 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	return m, nil
 }
 
-// handleKey dispatches a key press to the mode's browse handler. Modes whose
-// handlers land in later tasks (search, explore, queue, history, help,
-// resume) pass through for now.
+// handleKey dispatches a key press to the mode's browse handler. The
+// S/E overlay openers are intercepted here ahead of the per-mode handlers so
+// every browse mode (and the queue/history/help/resume modes of later tasks)
+// reaches them without each handler re-wiring the keys. Modes whose handlers
+// land in later tasks (queue, history, help, resume) pass through for now.
 func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
+	// S and E open the search/explore overlays from any browse mode.
+	// Already-inside modes dispatch through their own handlers below.
+	if msg.Type == tea.KeyRunes {
+		switch string(msg.Runes) {
+		case "S":
+			if !isSearchMode(m.Mode) {
+				return openSearch(m)
+			}
+		case "E":
+			if m.Mode != ModeExplore && m.Mode != ModeExploreLoading {
+				return openExplore(m)
+			}
+		}
+	}
 	switch m.Mode {
 	case ModeList:
 		return handleListKey(m, msg)
@@ -134,6 +136,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return handleChannelPlaylistsKey(m, msg)
 	case ModeChannelPlaylistsFilter:
 		return handleChannelPlaylistsFilterKey(m, msg)
+	case ModeSearchInput, ModeSearchLoading, ModeSearchResults, ModeSearchFilter:
+		return handleSearchKey(m, msg)
+	case ModeExplore, ModeExploreLoading:
+		return handleExploreKey(m, msg)
 	case ModePlaying:
 		return handlePlayingKey(m, msg)
 	case ModeFetching, ModeLoading, ModeChannelPlaylistsLoading:

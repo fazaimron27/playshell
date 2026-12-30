@@ -174,6 +174,10 @@ func body(m Model) string {
 		return nowPlayingPanel(page.Playing)
 	case showingVideos(page):
 		return videosBody(page)
+	case isSearchMode(page.Mode):
+		return searchBody(page)
+	case page.Mode == ModeExplore || page.Mode == ModeExploreLoading:
+		return exploreBody(page)
 	default:
 		return baseBody(page)
 	}
@@ -245,6 +249,41 @@ func videosBody(m Model) string {
 		return table([]string{"Title", "Duration", "Views"}, rows, []int{58, 8, 8}, m.Selected,
 			"No videos in this channel.")
 	}
+}
+
+// searchBody renders the search results table: Title/Duration/Views over the
+// overlay's own list, narrowed by its own filter term, with its own cursor.
+// The loading state renders an empty table with a hint.
+func searchBody(m Model) string {
+	if m.Mode == ModeSearchInput || m.Mode == ModeSearchLoading {
+		hint := "Type a query and press Enter."
+		if m.Mode == ModeSearchLoading {
+			hint = "Searching…"
+		}
+		return table([]string{"Title", "Duration", "Views"}, nil, []int{58, 8, 8}, 0, hint)
+	}
+	rows := make([][]string, 0, len(m.SearchVideos))
+	for _, v := range visibleSearch(m) {
+		rows = append(rows, videoRow(v))
+	}
+	return table([]string{"Title", "Duration", "Views"}, rows, []int{58, 8, 8}, m.SearchSelected,
+		"No search results.")
+}
+
+// exploreBody renders the explore recommendations table: the same
+// Title/Duration/Views columns the videos listing uses, over the overlay's own
+// list. The loading state renders an empty table with a hint.
+func exploreBody(m Model) string {
+	if m.Mode == ModeExploreLoading {
+		return table([]string{"Title", "Duration", "Views"}, nil, []int{58, 8, 8}, 0,
+			"Loading YouTube recommendations…")
+	}
+	rows := make([][]string, 0, len(m.ExploreVideos))
+	for _, v := range m.ExploreVideos {
+		rows = append(rows, videoRow(v))
+	}
+	return table([]string{"Title", "Duration", "Views"}, rows, []int{58, 8, 8}, m.ExploreSelected,
+		"No recommendations.")
 }
 
 // table renders rows under a header at fixed column widths, marking the
