@@ -107,12 +107,13 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 // reaches them without each handler re-wiring the keys. Modes whose handlers
 // land in later tasks (queue, history, help, resume) pass through for now.
 func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
-	// S and E open the search/explore overlays from browse modes. Text-input
-	// modes keep the keystroke: an uppercase S/E typed into the add field or
-	// a filter must edit the text, not open an overlay and clear the field
-	// (playmark's tui.ex guards its openers to the browse-list modes for the
-	// same reason — :input/:filter keys fall through to the text handler).
-	// Already-inside modes dispatch through their own handlers below.
+	// S, E, Q, and H open the search/explore/queue/history overlays from
+	// browse modes. Text-input modes keep the keystroke: an uppercase S/E/Q/H
+	// typed into the add field or a filter must edit the text, not open an
+	// overlay and clear the field (playmark's tui.ex guards its openers to the
+	// browse-list modes for the same reason — :input/:filter keys fall through
+	// to the text handler). Already-inside modes dispatch through their own
+	// handlers below.
 	if msg.Type == tea.KeyRunes && m.Mode != ModeInput && m.Mode != ModeFilter && m.Mode != ModeConfirm {
 		switch string(msg.Runes) {
 		case "S":
@@ -122,6 +123,14 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		case "E":
 			if m.Mode != ModeExplore && m.Mode != ModeExploreLoading {
 				return openExplore(m)
+			}
+		case "Q":
+			if m.Mode != ModeQueueManage {
+				return openQueue(m)
+			}
+		case "H":
+			if m.Mode != ModeHistory {
+				return openHistory(m)
 			}
 		}
 	}
@@ -144,6 +153,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return handleSearchKey(m, msg)
 	case ModeExplore, ModeExploreLoading:
 		return handleExploreKey(m, msg)
+	case ModeQueueManage:
+		return handleQueueKey(m, msg)
+	case ModeHistory:
+		return handleHistoryKey(m, msg)
 	case ModePlaying:
 		return handlePlayingKey(m, msg)
 	case ModeFetching, ModeLoading, ModeChannelPlaylistsLoading:
@@ -412,6 +425,14 @@ func (m Model) commitPlayResult(msg playResult) (Model, tea.Cmd) {
 	m.Playing = nil
 	if msg.Err != nil {
 		return setStatus(m, "Playback failed: "+msg.Err.Error())
+	}
+	if msg.Status == PlayStopped {
+		// A stopped play reports its reason through the footer without moving
+		// the user — the stopped item's exit never forces an overlay open
+		// (playmark's stopped/failed queue items rule). The mode is left where
+		// it stands: a stopped queued item returns to browse with the reason
+		// in the footer rather than into the queue modal.
+		return setStatus(m, "Playback stopped")
 	}
 	if m.Mode == ModePlaying {
 		// Restore the mode the play was started from (playmark's

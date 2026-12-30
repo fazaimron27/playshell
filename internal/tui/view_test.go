@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fazaimron27/playshell/internal/source"
 	"github.com/fazaimron27/playshell/internal/store"
@@ -467,4 +468,33 @@ func TestViewExploreRendersRows(t *testing.T) {
 		"Title", "Duration", "Views",
 		"Trending Video", "3:05", "1.2M",
 	})
+}
+
+func TestQueueAndHistoryModesRender(t *testing.T) {
+	m := browseModel(t, Deps{
+		Queue: &fakeQueueStore{items: []store.QueueItem{
+			{ID: 1, Position: 1, Title: "First video", URL: "https://youtu.be/1"},
+			{ID: 2, Position: 2, Title: "Second video", URL: "https://youtu.be/2", Local: true},
+		}},
+		History: fakeHistoryStore{items: []store.HistoryItem{
+			{ID: 1, Title: "Watched thing", URL: "https://youtu.be/w", PlayedAt: time.Now()},
+		}},
+	})
+
+	q, _ := m.Update(key("Q"))
+	out := View(q)
+	if !strings.Contains(out, "Queue") {
+		t.Errorf("queue render missing section:\n%s", out)
+	}
+	if !strings.Contains(out, "First video") {
+		t.Errorf("queue render missing row:\n%s", out)
+	}
+	h, _ := m.Update(key("H"))
+	out = View(h)
+	if !strings.Contains(out, "History") {
+		t.Errorf("history render missing section:\n%s", out)
+	}
+	if !strings.Contains(out, "Watched thing") {
+		t.Errorf("history render missing row:\n%s", out)
+	}
 }

@@ -178,6 +178,10 @@ func body(m Model) string {
 		return searchBody(page)
 	case page.Mode == ModeExplore || page.Mode == ModeExploreLoading:
 		return exploreBody(page)
+	case page.Mode == ModeQueueManage:
+		return queueBody(page)
+	case page.Mode == ModeHistory:
+		return historyBody(page)
 	default:
 		return baseBody(page)
 	}
@@ -284,6 +288,34 @@ func exploreBody(m Model) string {
 	}
 	return table([]string{"Title", "Duration", "Views"}, rows, []int{58, 8, 8}, m.ExploreSelected,
 		"No recommendations.")
+}
+
+// queueBody renders the queue-manage table: # / Title / Source over the
+// modal's own list, with the modal's own cursor. Local rows are badged so the
+// play-path fork is visible; empty renders a hint.
+func queueBody(m Model) string {
+	rows := make([][]string, 0, len(m.Queue))
+	for i, q := range m.Queue {
+		source := "YouTube"
+		if q.Local {
+			source = "Local"
+		}
+		rows = append(rows, []string{strconv.Itoa(i + 1), q.Title, source})
+	}
+	return table([]string{"#", "Title", "Source"}, rows, []int{4, 60, 8}, m.QueueSelected,
+		"Queue is empty. Press \"e\" on a video to enqueue it.")
+}
+
+// historyBody renders the watch-history table: Title / Played over the
+// modal's own list. Played is the stored played_at rendered as a short date;
+// empty renders a hint.
+func historyBody(m Model) string {
+	rows := make([][]string, 0, len(m.History))
+	for _, h := range m.History {
+		rows = append(rows, []string{h.Title, h.PlayedAt.Format("2006-01-02 15:04")})
+	}
+	return table([]string{"Title", "Played"}, rows, []int{60, 18}, m.HistorySelected,
+		"No watch history yet. Plays land here automatically.")
 }
 
 // table renders rows under a header at fixed column widths, marking the
