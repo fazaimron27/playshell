@@ -187,3 +187,51 @@ func TestExploreEmptyPageStatus(t *testing.T) {
 		t.Errorf("status = %v, want %q", m.Status, "No recommendations found")
 	}
 }
+
+func TestExploreEDoesNotStealKeysInTextModes(t *testing.T) {
+	// E in the add-input field must edit the text, not open the overlay.
+	m := browseModel(t, smokeDeps())
+	m.Mode = ModeInput
+	m.Input = "BE"
+	m, _ = m.Update(key("E"))
+	if m.Mode != ModeInput {
+		t.Errorf("mode after E in input = %q, want %q", m.Mode, ModeInput)
+	}
+	if m.Input != "BEE" {
+		t.Errorf("Input = %q, want %q", m.Input, "BEE")
+	}
+
+	// E in the filter field edits the filter term.
+	m = browseModel(t, smokeDeps())
+	m.Mode = ModeFilter
+	m.FilterReturn = ModeList
+	m.Input = "ch"
+	m, _ = m.Update(key("E"))
+	if m.Mode != ModeFilter {
+		t.Errorf("mode after E in filter = %q, want %q", m.Mode, ModeFilter)
+	}
+	if m.Input != "chE" {
+		t.Errorf("Input = %q, want %q", m.Input, "chE")
+	}
+}
+
+func TestExploreEscResetsCursor(t *testing.T) {
+	videos := []source.Video{
+		{ID: "e1", Title: "One", URL: "https://youtu.be/1"},
+		{ID: "e2", Title: "Two", URL: "https://youtu.be/2"},
+	}
+	m := browseModel(t, smokeDeps())
+	m.Deps.Explore = fakeExploreSource{videos: videos}
+
+	m, cmd := m.Update(key("E"))
+	m, _ = m.Update(runCmd(t, cmd))
+	m, _ = m.Update(key("j")) // scroll down
+	if m.ExploreSelected != 1 {
+		t.Fatalf("ExploreSelected = %d, want 1 after j", m.ExploreSelected)
+	}
+
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.ExploreSelected != 0 {
+		t.Errorf("ExploreSelected after Esc = %d, want 0 (reset for reopen)", m.ExploreSelected)
+	}
+}

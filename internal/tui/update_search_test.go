@@ -297,3 +297,40 @@ func TestSearchBookmarkAndEnqueue(t *testing.T) {
 		t.Errorf("queued title = %q, want %q", m.Queue[0].Title, "Alpha")
 	}
 }
+
+func TestSearchSDoesNotStealKeysInTextModes(t *testing.T) {
+	// S in the add-input field must edit the text, not open the overlay.
+	m := browseModel(t, smokeDeps())
+	m.Mode = ModeInput
+	m.Input = "AS"
+	m, _ = m.Update(key("S"))
+	if m.Mode != ModeInput {
+		t.Errorf("mode after S in input = %q, want %q", m.Mode, ModeInput)
+	}
+	if m.Input != "ASS" {
+		t.Errorf("Input = %q, want %q", m.Input, "ASS")
+	}
+
+	// S in the filter field edits the filter term.
+	m = browseModel(t, smokeDeps())
+	m.Mode = ModeFilter
+	m.FilterReturn = ModeList
+	m.Input = "al"
+	m, _ = m.Update(key("S"))
+	if m.Mode != ModeFilter {
+		t.Errorf("mode after S in filter = %q, want %q", m.Mode, ModeFilter)
+	}
+	if m.Input != "alS" {
+		t.Errorf("Input = %q, want %q", m.Input, "alS")
+	}
+
+	// S in a confirm prompt cancels the confirm, not the overlay.
+	m = browseModel(t, smokeDeps())
+	m.Confirm = &Confirm{Action: "delete_selected", Prompt: "Delete?"}
+	m.ConfirmReturn = ModeList
+	m.Mode = ModeConfirm
+	m, _ = m.Update(key("S"))
+	if m.Mode != ModeList {
+		t.Errorf("mode after S in confirm = %q, want %q (cancel)", m.Mode, ModeList)
+	}
+}

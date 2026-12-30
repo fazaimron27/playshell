@@ -4,7 +4,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/fazaimron27/playshell/internal/source"
-	"github.com/fazaimron27/playshell/internal/store"
 )
 
 // This file is the Explore overlay: the Go mirror of playmark's
@@ -113,8 +112,11 @@ func handleExploreResultsKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyEnter:
 		return playExploreSelected(m)
 	case tea.KeyEsc:
-		// Esc restores the mode Explore was opened from.
+		// Esc restores the mode Explore was opened from. The cursor resets
+		// so a reopen starts at the top regardless of where the previous
+		// visit scrolled to.
 		m.Mode = exploreReturnMode(m)
+		m.ExploreSelected = 0
 		m.Status = nil
 		return m, nil
 	}
@@ -160,63 +162,25 @@ func playExploreSelected(m Model) (Model, tea.Cmd) {
 	return startPlay(m, playableVideo(video))
 }
 
-// bookmarkExploreSelected bookmarks the selected explore row through the same
-// oEmbed funnel as every other video row (playmark's bookmark_explore_selected/1).
+// bookmarkExploreSelected bookmarks the selected explore row through the
+// shared oEmbed funnel (playmark's bookmark_explore_selected/1).
 func bookmarkExploreSelected(m Model) (Model, tea.Cmd) {
 	video, ok := selectedExploreVideo(m)
 	if !ok {
 		return m, nil
 	}
-	url := video.URL
-	title := video.Title
-
-	ref := newRef()
-	m.BookmarkRequestRef = ref
-	msg := "Bookmarking " + title + "…"
-	cmd := spawn(ref, func() tea.Msg {
-		_, author, err := m.Deps.Metadata.Fetch(contextOf(), url)
-		if err != nil {
-			return bookmarkResult{Err: err}
-		}
-		if _, err := m.Deps.Bookmarks.Add(url, title, author); err != nil {
-			return bookmarkResult{Err: err}
-		}
-		return bookmarkResult{}
-	})
-	m.Status = &msg
-	return m, tea.Batch(cmd, armStatus(msg))
+	return bookmarkVideoRow(m, video.URL, video.Title)
 }
 
 // enqueueExploreSelected appends the selected explore row to the playback
-// queue — the tail (e) or the head (n) (playmark's enqueue_explore_selected/2).
+// queue — the tail (e) or the head (n) — through the shared enqueue funnel
+// (playmark's enqueue_explore_selected/2).
 func enqueueExploreSelected(m Model, next bool) (Model, tea.Cmd) {
 	video, ok := selectedExploreVideo(m)
 	if !ok {
 		return m, nil
 	}
-	item := playableVideo(video)
-	qi := store.QueueItem{
-		Title:  item.Title,
-		URL:    item.URL,
-		Author: item.Author,
-		Local:  item.Local,
-	}
-
-	var err error
-	if next {
-		_, err = m.Deps.Queue.EnqueueNext(qi)
-	} else {
-		_, err = m.Deps.Queue.Enqueue(qi)
-	}
-	if err != nil {
-		return setStatus(m, "Could not queue: "+err.Error())
-	}
-	queue, err := m.Deps.Queue.List()
-	if err != nil {
-		return setStatus(m, "Could not reload queue: "+err.Error())
-	}
-	m.Queue = queue
-	return setStatus(m, "Queued "+item.Title)
+	return enqueueVideoRow(m, playableVideo(video), next)
 }
 
 // --- result commit and cancel ----------------------------------------------------------

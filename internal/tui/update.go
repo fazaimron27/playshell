@@ -107,9 +107,13 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 // reaches them without each handler re-wiring the keys. Modes whose handlers
 // land in later tasks (queue, history, help, resume) pass through for now.
 func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
-	// S and E open the search/explore overlays from any browse mode.
+	// S and E open the search/explore overlays from browse modes. Text-input
+	// modes keep the keystroke: an uppercase S/E typed into the add field or
+	// a filter must edit the text, not open an overlay and clear the field
+	// (playmark's tui.ex guards its openers to the browse-list modes for the
+	// same reason — :input/:filter keys fall through to the text handler).
 	// Already-inside modes dispatch through their own handlers below.
-	if msg.Type == tea.KeyRunes {
+	if msg.Type == tea.KeyRunes && m.Mode != ModeInput && m.Mode != ModeFilter && m.Mode != ModeConfirm {
 		switch string(msg.Runes) {
 		case "S":
 			if !isSearchMode(m.Mode) {

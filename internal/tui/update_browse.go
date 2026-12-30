@@ -1185,6 +1185,55 @@ func handleFetchCancelKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 
 // --- shared row helpers -------------------------------------------------------------------
 
+// bookmarkVideoRow bookmarks a YouTube video row through oEmbed — the funnel
+// every video list (browse core, Search, Explore) shares, so a bookmark from
+// any list reaches the same spawn and commit.
+func bookmarkVideoRow(m Model, url, title string) (Model, tea.Cmd) {
+	ref := newRef()
+	m.BookmarkRequestRef = ref
+	msg := "Bookmarking " + title + "…"
+	cmd := spawn(ref, func() tea.Msg {
+		_, author, err := m.Deps.Metadata.Fetch(contextOf(), url)
+		if err != nil {
+			return bookmarkResult{Err: err}
+		}
+		if _, err := m.Deps.Bookmarks.Add(url, title, author); err != nil {
+			return bookmarkResult{Err: err}
+		}
+		return bookmarkResult{}
+	})
+	m.Status = &msg
+	return m, tea.Batch(cmd, armStatus(msg))
+}
+
+// enqueueVideoRow appends a play item to the playback queue — the tail (next
+// false) or the head (next true) — through the queue store seam, then reloads
+// the in-memory copy.
+func enqueueVideoRow(m Model, item playItem, next bool) (Model, tea.Cmd) {
+	qi := store.QueueItem{
+		Title:  item.Title,
+		URL:    item.URL,
+		Author: item.Author,
+		Local:  item.Local,
+	}
+
+	var err error
+	if next {
+		_, err = m.Deps.Queue.EnqueueNext(qi)
+	} else {
+		_, err = m.Deps.Queue.Enqueue(qi)
+	}
+	if err != nil {
+		return setStatus(m, "Could not queue: "+err.Error())
+	}
+	queue, err := m.Deps.Queue.List()
+	if err != nil {
+		return setStatus(m, "Could not reload queue: "+err.Error())
+	}
+	m.Queue = queue
+	return setStatus(m, "Queued "+item.Title)
+}
+
 // rowItem is the source-agnostic row the browse core reads: the id the
 // stores key deletes on, the display title, the target url or path, and
 // whether a local entry is a directory. builtRow adapts the four list row
