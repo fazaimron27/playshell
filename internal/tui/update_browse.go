@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -761,34 +760,6 @@ func enqueueSelected(m Model, next bool) (Model, tea.Cmd) {
 	return setStatus(m, "Queued "+item.Title)
 }
 
-// bookmarkSelectedVideo bookmarks the selected video row through oEmbed
-// (playmark's AddActions.bookmark_video/2): the originating list stays
-// usable and only a status is set while it runs.
-func bookmarkSelectedVideo(m Model) (Model, tea.Cmd) {
-	row, ok := selectedRow(m)
-	if !ok {
-		return m, nil
-	}
-	url := row.URL
-	title := row.Title
-
-	ref := newRef()
-	m.BookmarkRequestRef = ref
-	msg := "Bookmarking " + title + "…"
-	cmd := spawn(ref, func() tea.Msg {
-		_, author, err := m.Deps.Metadata.Fetch(contextOf(), url)
-		if err != nil {
-			return bookmarkResult{Err: err}
-		}
-		if _, err := m.Deps.Bookmarks.Add(url, title, author); err != nil {
-			return bookmarkResult{Err: err}
-		}
-		return bookmarkResult{}
-	})
-	m.Status = &msg
-	return m, tea.Batch(cmd, armStatus(msg))
-}
-
 // confirmDeleteLocalFile stages the local-file delete. A folder row is
 // refused outright rather than staged — asking a question whose only answer
 // is no is worse than not asking (playmark's confirm_delete_local_file/1).
@@ -917,42 +888,6 @@ func handleInputKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, nil
-}
-
-// startAdd spawns the add for the active view and takes over the screen with
-// the fetching mode (playmark's AddActions.start_add/2).
-func startAdd(m Model, value string) (Model, tea.Cmd) {
-	ref := newRef()
-	m.AddRequestRef = ref
-	m.Mode = ModeFetching
-
-	var status string
-	cmd := spawn(ref, func() tea.Msg {
-		var err error
-		switch m.View {
-		case ViewBookmarks:
-			_, err = m.Deps.Bookmarks.Add(value, value, "")
-		case ViewSubscriptions:
-			_, err = m.Deps.Subscriptions.Add(value, "")
-		case ViewPlaylists:
-			_, err = m.Deps.Playlists.Add(value, value, "")
-		case ViewLocals:
-			_, err = m.Deps.Locals.Add(value, filepath.Base(value))
-		}
-		return addResult{Err: err}
-	})
-	switch m.View {
-	case ViewBookmarks:
-		status = "Fetching metadata… (Esc to cancel)"
-	case ViewSubscriptions:
-		status = "Adding channel… (Esc to cancel)"
-	case ViewPlaylists:
-		status = "Adding playlist… (Esc to cancel)"
-	case ViewLocals:
-		status = "Registering directory… (Esc to cancel)"
-	}
-	m.Status = &status
-	return m, tea.Batch(cmd, armStatus(status))
 }
 
 // --- channel playlists level ----------------------------------------------------------
@@ -1192,27 +1127,6 @@ func handleFetchCancelKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 }
 
 // --- shared row helpers -------------------------------------------------------------------
-
-// bookmarkVideoRow bookmarks a YouTube video row through oEmbed — the funnel
-// every video list (browse core, Search, Explore) shares, so a bookmark from
-// any list reaches the same spawn and commit.
-func bookmarkVideoRow(m Model, url, title string) (Model, tea.Cmd) {
-	ref := newRef()
-	m.BookmarkRequestRef = ref
-	msg := "Bookmarking " + title + "…"
-	cmd := spawn(ref, func() tea.Msg {
-		_, author, err := m.Deps.Metadata.Fetch(contextOf(), url)
-		if err != nil {
-			return bookmarkResult{Err: err}
-		}
-		if _, err := m.Deps.Bookmarks.Add(url, title, author); err != nil {
-			return bookmarkResult{Err: err}
-		}
-		return bookmarkResult{}
-	})
-	m.Status = &msg
-	return m, tea.Batch(cmd, armStatus(msg))
-}
 
 // enqueueVideoRow appends a play item to the playback queue — the tail (next
 // false) or the head (next true) — through the queue store seam, then reloads

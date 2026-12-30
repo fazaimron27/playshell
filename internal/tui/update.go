@@ -116,6 +116,14 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	// handlers below.
 	if msg.Type == tea.KeyRunes && m.Mode != ModeInput && m.Mode != ModeFilter && m.Mode != ModeConfirm {
 		switch string(msg.Runes) {
+		case "?":
+			// ? opens help from the browse modes (playmark's positive
+			// allow-list), not from a fetch, the search field, or the resume
+			// prompt. Help itself is outside the list, so a second ? falls
+			// through to handleHelpKey, which closes rather than reopens.
+			if helpOpenMode(m.Mode) {
+				return openHelp(m)
+			}
 		case "S":
 			if !isSearchMode(m.Mode) {
 				return openSearch(m)
@@ -157,6 +165,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return handleQueueKey(m, msg)
 	case ModeHistory:
 		return handleHistoryKey(m, msg)
+	case ModeHelp:
+		return handleHelpKey(m, msg)
 	case ModePlaying:
 		return handlePlayingKey(m, msg)
 	case ModeFetching, ModeLoading, ModeChannelPlaylistsLoading:
@@ -332,87 +342,6 @@ func (m Model) commitLocalResult(msg localResult) (Model, tea.Cmd) {
 	return setStatus(m, parts+" in "+name)
 }
 
-// commitAddResult folds an add from the input field: the view decides which
-// context was targeted (the same fork start_add/2 makes in playmark), so the
-// commit re-reads that context, lands on it, and reports. A container save
-// (the ChannelPlaylistSaveRef slot) reports through its own wording.
-func (m Model) commitAddResult(msg addResult) (Model, tea.Cmd) {
-	if msg.Ref == "" || (msg.Ref != m.AddRequestRef && msg.Ref != m.ChannelPlaylistSaveRef) {
-		return m, nil
-	}
-	saving := msg.Ref == m.ChannelPlaylistSaveRef && msg.Ref != m.AddRequestRef
-	if msg.Ref == m.AddRequestRef {
-		m.AddRequestRef = ""
-	}
-	if saving {
-		m.ChannelPlaylistSaveRef = ""
-	}
-
-	if msg.Err != nil {
-		if saving {
-			return setStatus(m, addError(msg.Err, targetPlaylist))
-		}
-		m.Mode = ModeInput
-		return setStatus(m, addError(msg.Err, m.viewAddTarget()))
-	}
-
-	if saving {
-		return setStatus(m, "Saved a playlist")
-	}
-
-	m.Mode = ModeList
-	m.Selected = 0
-	switch m.View {
-	case ViewBookmarks:
-		bookmarks, err := m.Deps.Bookmarks.List()
-		if err != nil {
-			return setStatus(m, "failed to reload bookmarks: "+err.Error())
-		}
-		m.Bookmarks = bookmarks
-		return setStatus(m, "Added a bookmark")
-	case ViewSubscriptions:
-		subs, err := m.Deps.Subscriptions.List()
-		if err != nil {
-			return setStatus(m, "failed to reload subscriptions: "+err.Error())
-		}
-		m.Subscriptions = subs
-		return setStatus(m, "Subscribed")
-	case ViewPlaylists:
-		playlists, err := m.Deps.Playlists.List()
-		if err != nil {
-			return setStatus(m, "failed to reload playlists: "+err.Error())
-		}
-		m.Playlists = playlists
-		return setStatus(m, "Saved a playlist")
-	case ViewLocals:
-		locals, err := m.Deps.Locals.List()
-		if err != nil {
-			return setStatus(m, "failed to reload locals: "+err.Error())
-		}
-		m.Locals = locals
-		return setStatus(m, "Registered a directory")
-	}
-	return setStatus(m, "Added")
-}
-
-// commitBookmarkResult folds bookmarking a video row. The originating list
-// stayed usable, so a late result only refreshes the list and reports.
-func (m Model) commitBookmarkResult(msg bookmarkResult) (Model, tea.Cmd) {
-	if msg.Ref == "" || msg.Ref != m.BookmarkRequestRef {
-		return m, nil
-	}
-	m.BookmarkRequestRef = ""
-	if msg.Err != nil {
-		return setStatus(m, addError(msg.Err, targetBookmark))
-	}
-	bookmarks, err := m.Deps.Bookmarks.List()
-	if err != nil {
-		return setStatus(m, "failed to reload bookmarks: "+err.Error())
-	}
-	m.Bookmarks = bookmarks
-	return setStatus(m, "Bookmarked")
-}
-
 // commitPlayResult ends a play. A launch failure reports through the status;
 // an ordinary exit clears the play and returns to the mode the play was
 // started from (a finished play does not move the user — playmark's
@@ -441,20 +370,6 @@ func (m Model) commitPlayResult(msg playResult) (Model, tea.Cmd) {
 		m.Mode = modeOrList(returnMode)
 	}
 	return m, nil
-}
-
-// viewAddTarget maps the active view to the add target addError words per.
-func (m Model) viewAddTarget() addTarget {
-	switch m.View {
-	case ViewSubscriptions:
-		return targetSubscription
-	case ViewPlaylists:
-		return targetPlaylist
-	case ViewLocals:
-		return targetLocal
-	default:
-		return targetBookmark
-	}
 }
 
 // modeOrList normalizes a return mode for a play started from a list: an
