@@ -182,6 +182,8 @@ func body(m Model) string {
 		return queueBody(page)
 	case page.Mode == ModeHistory:
 		return historyBody(page)
+	case page.Mode == ModeHelp:
+		return helpBody()
 	default:
 		return baseBody(page)
 	}
@@ -316,6 +318,56 @@ func historyBody(m Model) string {
 	}
 	return table([]string{"Title", "Played"}, rows, []int{60, 18}, m.HistorySelected,
 		"No watch history yet. Plays land here automatically.")
+}
+
+// helpBody renders the static keybinding reference. It is hand-authored and
+// kept in lockstep with the key handlers by hand (playmark's help_body/0) —
+// the footer only surfaces a mode's most relevant keys, this lists them all.
+func helpBody() string {
+	return strings.Join([]string{
+		"Global (from any browse list)",
+		"  S: search   E: explore   Q: queue   H: history",
+		"  ?: this help   q: quit",
+		"",
+		"Lists (bookmarks, subscriptions, playlists, locals, videos)",
+		"  j/k or up/down: move   g/Home: top   G/End: bottom",
+		"  PageUp/PageDown: page   /: filter   Enter: play/open",
+		"  a: add   d: delete   Tab: next view",
+		"  b: bookmark (video lists)",
+		"  e: queue (tail)   n: play next (after head)",
+		"  r: refresh (local folder)",
+		"  d in a local folder: delete that file from disk (permanent)",
+		"",
+		"Channel",
+		"  v: videos   s: streams   p: playlists",
+		"  Enter on a playlist: open   p on a playlist: save",
+		"",
+		"Queue (Q)",
+		"  j/k: move   [/]: reorder   d: remove   c: clear",
+		"  Enter: play from top   e/n: enqueue   Esc: close",
+		"",
+		"History (H)",
+		"  j/k: move   Enter: replay   e: queue   n: play next",
+		"  d: remove   c: clear   Esc: close",
+		"",
+		"Search (S) / Explore (E)",
+		"  Enter: play   b: bookmark   e: queue   n: play next",
+		"  Esc: back",
+		"",
+		"Filter (/)",
+		"  type to narrow   Enter/Esc: keep   Esc again: clear",
+		"",
+		"While something is playing",
+		"  browsing stays open; the strip above the footer names the video",
+		"  Enter on another video: replaces it (mpv/VLC only)",
+		"  X: stop the player, stay in playshell (mpv/VLC only)",
+		"  q: stop the player and quit",
+		"",
+		"While a play is being prepared",
+		"  Esc: cancel and go back (the player never starts)",
+		"",
+		"Esc / ?: close this help",
+	}, "\n")
 }
 
 // table renders rows under a header at fixed column widths, marking the
