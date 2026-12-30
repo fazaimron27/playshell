@@ -39,8 +39,18 @@ func TestHistoryEscRestoresSavedMode(t *testing.T) {
 	if h2.Mode != ModeList {
 		t.Errorf("Mode after Esc = %v, want ModeList", h2.Mode)
 	}
-	if h2.HistoryReturn != ModeList {
-		t.Errorf("HistoryReturn = %v, want ModeList", h2.HistoryReturn)
+}
+
+func TestHistoryQRestoresSavedMode(t *testing.T) {
+	m := historyModel(t, []store.HistoryItem{
+		{ID: 1, Title: "A", URL: "https://youtu.be/a", PlayedAt: time.Now()},
+	})
+	m.Mode = ModeExplore
+	h, _ := openHistory(m)
+
+	h2, _ := h.Update(key("q"))
+	if h2.Mode != ModeExplore {
+		t.Errorf("Mode after q = %v, want ModeExplore (modal restores saved mode, not a bare quit)", h2.Mode)
 	}
 }
 

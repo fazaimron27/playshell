@@ -45,7 +45,13 @@ func handleQueueKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyRunes:
 		switch string(msg.Runes) {
 		case "q":
-			return m, tea.Quit
+			// q closes the modal like Esc, restoring the saved browse mode —
+			// not a bare quit: the modal opens over any browse mode and a
+			// player may be running, so quitting here would strand it with no
+			// checkpoint write.
+			m.Mode = modeOrList(m.QueueReturn)
+			m.Status = nil
+			return m, nil
 		case "j":
 			return moveQueueBy(m, 1), nil
 		case "k":

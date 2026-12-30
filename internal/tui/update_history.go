@@ -46,7 +46,13 @@ func handleHistoryKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyRunes:
 		switch string(msg.Runes) {
 		case "q":
-			return m, tea.Quit
+			// q closes the modal like Esc, restoring the saved browse mode —
+			// not a bare quit: the modal opens over any browse mode and a
+			// player may be running, so quitting here would strand it with no
+			// checkpoint write.
+			m.Mode = modeOrList(m.HistoryReturn)
+			m.Status = nil
+			return m, nil
 		case "j":
 			return moveHistoryBy(m, 1), nil
 		case "k":
@@ -120,7 +126,7 @@ func selectedHistoryItem(m Model) (store.HistoryItem, bool) {
 func confirmRemoveHistory(m Model) (Model, tea.Cmd) {
 	item, ok := selectedHistoryItem(m)
 	if !ok {
-		return m, nil
+		return setStatus(m, "No history entry selected")
 	}
 	m.Confirm = &Confirm{
 		Action: "remove_history",

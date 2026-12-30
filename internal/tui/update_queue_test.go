@@ -54,6 +54,20 @@ func TestEscRestoresQueueReturnMode(t *testing.T) {
 	}
 }
 
+func TestQRestoresQueueReturnMode(t *testing.T) {
+	m := browseModel(t, Deps{Queue: &fakeQueueStore{}, Player: &recordingPlayer{}})
+	m.Mode = ModeExplore
+	q, _ := m.Update(key("Q"))
+	if q.Mode != ModeQueueManage {
+		t.Fatalf("Q did not open the queue modal: Mode = %v", q.Mode)
+	}
+
+	q2, _ := q.Update(key("q"))
+	if q2.Mode != ModeExplore {
+		t.Errorf("Mode after q = %v, want ModeExplore (modal restores saved mode, not a bare quit)", q2.Mode)
+	}
+}
+
 func TestQueueEnqueueTailAndNext(t *testing.T) {
 	qs := &fakeQueueStore{items: []store.QueueItem{
 		{ID: 1, Title: "A", URL: "https://youtu.be/a"},
@@ -203,9 +217,10 @@ func TestQueueStoppedPlayReturnsToBrowseWithReason(t *testing.T) {
 	if _, ok := msg.(playResult); !ok {
 		t.Fatalf("play cmd returned %T, want playResult", msg)
 	}
-	// A stopped play ends through the ordinary commit: the mode restores to
-	// what the play was started from and the reason reaches the footer — no
-	// forced modal, no queue advance (that belongs to the 6.4 playback funnel).
+	// A stopped play reports its reason in the footer and stays in ModePlaying
+	// (the preparation mode) — it does not restore the mode the play was
+	// started from, and does not force an overlay open. Queue auto-advance
+	// belongs to the 6.4 playback funnel.
 	m3, _ := m2.Update(playResult{Ref: ref, Status: PlayStopped})
 	if m3.Mode != ModePlaying {
 		t.Errorf("Mode after stopped play = %v, want ModePlaying", m3.Mode)
