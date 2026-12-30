@@ -417,6 +417,14 @@ func performConfirmed(m Model) (Model, tea.Cmd) {
 		return deleteSelected(m)
 	case "delete_local_entry":
 		return deleteLocalEntry(m)
+	case "remove_queued":
+		return removeQueued(m)
+	case "clear_queue":
+		return clearQueue(m)
+	case "remove_history":
+		return removeHistory(m)
+	case "clear_history":
+		return clearHistory(m)
 	}
 	return cancelConfirm(m)
 }
