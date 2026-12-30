@@ -165,10 +165,20 @@ type QueueStore interface {
 	// store in internal/store/queue.go.
 	Enqueue(item store.QueueItem) (store.QueueItem, error)
 	EnqueueNext(item store.QueueItem) (store.QueueItem, error)
+	// The queue-manage modal's destructive keys run through these, mirroring
+	// the concrete store's reorder/remove/clear methods.
+	MoveUp(id int64) error
+	MoveDown(id int64) error
+	Remove(id int64) error
+	Clear() error
 }
 
 type HistoryStore interface {
 	List() ([]store.HistoryItem, error)
+	// The history modal's pruning keys run through these, mirroring the
+	// concrete store's remove/clear methods.
+	Remove(id int64) error
+	Clear() error
 }
 
 // The source seams: the external-read boundary.

@@ -57,7 +57,8 @@ func (f fakeLocalStore) Add(path, name string) (store.Local, error) {
 func (f fakeLocalStore) Delete(id int64) error { return nil }
 
 // fakeQueueStore accumulates enqueued items so tests can assert the write
-// path fired; the in-memory items list is appended alongside.
+// path fired; the in-memory items list is appended alongside. Move/Remove/Clear
+// mutate items in place, mirroring the concrete store's swap-based semantics.
 type fakeQueueStore struct {
 	items    []store.QueueItem
 	err      error
@@ -89,12 +90,86 @@ func (f *fakeQueueStore) EnqueueNext(item store.QueueItem) (store.QueueItem, err
 	return item, nil
 }
 
+// MoveUp/MoveDown swap the item with its neighbour, mirroring the concrete
+// store's swap/2. The cursor the modal keeps follows the moved id.
+func (f *fakeQueueStore) MoveUp(id int64) error   { return f.swapNeighbour(id, -1) }
+func (f *fakeQueueStore) MoveDown(id int64) error { return f.swapNeighbour(id, +1) }
+
+func (f *fakeQueueStore) swapNeighbour(id int64, dir int) error {
+	idx := -1
+	for i, it := range f.items {
+		if it.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil
+	}
+	target := idx + dir
+	if target < 0 || target >= len(f.items) {
+		return nil // already at the head or tail
+	}
+	f.items[idx], f.items[target] = f.items[target], f.items[idx]
+	return nil
+}
+
+func (f *fakeQueueStore) Remove(id int64) error {
+	for i, it := range f.items {
+		if it.ID == id {
+			f.items = append(f.items[:i], f.items[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+
+func (f *fakeQueueStore) Clear() error {
+	f.items = nil
+	return nil
+}
+
 type fakeHistoryStore struct {
 	items []store.HistoryItem
 	err   error
 }
 
 func (f fakeHistoryStore) List() ([]store.HistoryItem, error) { return f.items, f.err }
+func (f fakeHistoryStore) Remove(id int64) error {
+	for i, it := range f.items {
+		if it.ID == id {
+			f.items = append(f.items[:i], f.items[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+func (f fakeHistoryStore) Clear() error { return nil }
+
+// removeTrackingHistory records remove/clear calls so the confirm-staged
+// actions can be asserted without a real database.
+type removeTrackingHistory struct {
+	items   []store.HistoryItem
+	removed []int64
+	cleared int
+}
+
+func (f *removeTrackingHistory) List() ([]store.HistoryItem, error) { return f.items, nil }
+func (f *removeTrackingHistory) Remove(id int64) error {
+	f.removed = append(f.removed, id)
+	for i, it := range f.items {
+		if it.ID == id {
+			f.items = append(f.items[:i], f.items[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+func (f *removeTrackingHistory) Clear() error {
+	f.cleared++
+	f.items = nil
+	return nil
+}
 
 // --- tests ------------------------------------------------------------------
 
