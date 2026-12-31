@@ -83,39 +83,59 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		if m.Playing == nil || msg.Ref != m.Playing.Ref {
 			return m, nil
 		}
-		switch msg.Stage {
-		case ProgressControl:
-			m.Playing.Control = msg.Control
-		case ProgressPosition:
-			m.Playing.PositionMs = &msg.PositionMs
-			m.Playing.DurationMs = &msg.DurationMs
-		case ProgressChapters:
-			m.Playing.Chapters = &msg.Chapters
-		case ProgressPaused:
-			m.Playing.Paused = msg.Paused
-		}
-		return m, nil
+		return foldProgress(m, msg)
 	case playResult:
 		return m.commitPlayResult(msg)
 	}
 	return m, nil
 }
 
+// stopModes is the allow-list of modes whose own handler treats `q` as quit:
+// the one set in which `q` (stop and leave) and `X` (stop and stay) may be
+// intercepted ahead of the per-mode handlers. It is exactly the browse modes,
+// excluding text fields (typing "queen" must not stage a quit) and the
+// preparation mode (no control socket exists yet). Mirrors playmark's
+// @stop_modes.
+func stopMode(mode Mode) bool {
+	switch mode {
+	case ModeList, ModeVideos, ModeChannelPlaylists, ModeSearchResults, ModeExplore,
+		ModeQueueManage, ModeHistory, ModeHelp:
+		return true
+	}
+	return false
+}
+
 // handleKey dispatches a key press to the mode's browse handler. The
-// S/E overlay openers are intercepted here ahead of the per-mode handlers so
-// every browse mode (and the queue/history/help/resume modes of later tasks)
-// reaches them without each handler re-wiring the keys. Modes whose handlers
-// land in later tasks (queue, history, help, resume) pass through for now.
+// S/E overlay openers and the q/X playback stops are intercepted here ahead
+// of the per-mode handlers so every browse mode reaches them without each
+// handler re-wiring the keys.
 func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
+	// q and X with a player running: q stops the player, waits bounded for the
+	// checkpoint, and quits; X stops the player and stays. Both intercepted
+	// ahead of the per-mode handlers, over the stop-mode allow-list, so no
+	// overlay module needs to read Playing and a text field's "queen" is not
+	// caught. Mirrors playmark's tui.ex handle_event clauses.
+	if msg.Type == tea.KeyRunes && m.Playing != nil && stopMode(m.Mode) {
+		switch string(msg.Runes) {
+		case "q":
+			m, _ = stopPlayer(m)
+			return m, tea.Quit
+		case "X":
+			return stopPlaying(m)
+		}
+	}
 	// S, E, Q, and H open the search/explore/queue/history overlays from
 	// browse modes. Text-input modes keep the keystroke: an uppercase S/E/Q/H
 	// typed into the add field or a filter must edit the text, not open an
 	// overlay and clear the field (playmark's tui.ex guards its openers to the
 	// browse-list modes for the same reason — :input/:filter keys fall through
 	// to the text handler). ModeHelp is excluded too, so the help overlay
-	// accepts only q, ?, and Esc (playmark's HelpActions.handle_help_key/2).
+	// accepts only q, ?, and Esc (playmark's HelpActions.handle_help_key/2);
+	// ModeResume and ModePlaying are preparation modes that accept only their
+	// own keys (y/n/Esc and Esc), like playmark's positive allow-lists.
 	// Already-inside modes dispatch through their own handlers below.
-	if msg.Type == tea.KeyRunes && m.Mode != ModeInput && m.Mode != ModeFilter && m.Mode != ModeConfirm && m.Mode != ModeHelp {
+	if msg.Type == tea.KeyRunes && m.Mode != ModeInput && m.Mode != ModeFilter &&
+		m.Mode != ModeConfirm && m.Mode != ModeHelp && m.Mode != ModeResume && m.Mode != ModePlaying {
 		switch string(msg.Runes) {
 		case "?":
 			// ? opens help from the browse modes (playmark's positive
@@ -170,6 +190,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return handleHelpKey(m, msg)
 	case ModePlaying:
 		return handlePlayingKey(m, msg)
+	case ModeResume:
+		return handleResumeKey(m, msg)
 	case ModeFetching, ModeLoading, ModeChannelPlaylistsLoading:
 		return handleFetchCancelKey(m, msg)
 	}
@@ -343,35 +365,9 @@ func (m Model) commitLocalResult(msg localResult) (Model, tea.Cmd) {
 	return setStatus(m, parts+" in "+name)
 }
 
-// commitPlayResult ends a play. A launch failure reports through the status;
-// an ordinary exit clears the play and returns to the mode the play was
-// started from (a finished play does not move the user — playmark's
-// play_return_mode/1 rule).
-func (m Model) commitPlayResult(msg playResult) (Model, tea.Cmd) {
-	if m.Playing == nil || msg.Ref != m.Playing.Ref {
-		return m, nil
-	}
-	returnMode := m.Playing.ReturnMode
-	m.Playing = nil
-	if msg.Err != nil {
-		return setStatus(m, "Playback failed: "+msg.Err.Error())
-	}
-	if msg.Status == PlayStopped {
-		// A stopped play reports its reason through the footer without moving
-		// the user — the stopped item's exit never forces an overlay open
-		// (playmark's stopped/failed queue items rule). The mode is left where
-		// it stands: a stopped queued item returns to browse with the reason
-		// in the footer rather than into the queue modal.
-		return setStatus(m, "Playback stopped")
-	}
-	if m.Mode == ModePlaying {
-		// Restore the mode the play was started from (playmark's
-		// play_return_mode/1: a play that ends on its own does not move the
-		// user).
-		m.Mode = modeOrList(returnMode)
-	}
-	return m, nil
-}
+// commitPlayResult lives in update_playback.go: it ends a play, writes the
+// final checkpoint, advances a queue-origin play, and restores a
+// browse-origin play to the mode it was started from.
 
 // modeOrList normalizes a return mode for a play started from a list: an
 // unset return (older/forced states) resolves to the base list.

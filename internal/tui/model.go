@@ -82,12 +82,23 @@ const (
 // fold the progress stages. ReturnMode is the mode the browse core was in
 // when the play started — where an ended play restores the user to.
 type Playing struct {
-	Ref        string
-	Title      string
-	Author     *string
-	Local      bool
-	ReturnMode Mode
-	Control    ControlState
+	Ref    string
+	URL    string
+	Title  string
+	Author *string
+	Local  bool
+	// Origin names where the play came from; a queue-origin play advances
+	// the queue on completion instead of returning to a browse mode.
+	Origin PlayOrigin
+	// StartPositionMs is the resume offset the play launched with (the
+	// checkpoint the resume prompt honoured, or nil from the start).
+	StartPositionMs *int64
+	ReturnMode      Mode
+	Control         ControlState
+	// Stage is the last playback stage the backend reported (empty before
+	// any). StagePlaying is the one that, with a settled control, unlocks
+	// the preparation mode.
+	Stage      string
 	Paused     bool
 	Presence   PresenceState
 	Chapters   *int
@@ -175,6 +186,15 @@ type QueueStore interface {
 
 type HistoryStore interface {
 	List() ([]store.HistoryItem, error)
+	// Record upserts a play (playmark's History.record/1): a new url inserts,
+	// a rewatch bumps the row's played_at and refreshes title/author while
+	// any resume checkpoint is preserved. The play funnel writes it before
+	// the playback task starts.
+	Record(item store.HistoryItem) (store.HistoryItem, error)
+	// UpdateCheckpoint sets the nullable resume fields for url independently
+	// of played_at — a checkpoint update never moves the item in the history
+	// order. The play funnel writes the final checkpoint when a play ends.
+	UpdateCheckpoint(url string, resumePositionMs, durationMs *int64) error
 	// The history modal's pruning keys run through these, mirroring the
 	// concrete store's remove/clear methods.
 	Remove(id int64) error
@@ -299,6 +319,9 @@ type Model struct {
 
 	// A playable item waiting for the user to resume, start over, or cancel.
 	Resume *source.Video
+	// PendingResume carries the staged resume prompt's full context (item,
+	// origin, return mode, checkpoint). nil outside ModeResume.
+	PendingResume *pendingResume
 
 	// The add-input field's contents, and the generation refs guarding the
 	// add and bookmark requests so a late result cannot commit over a newer

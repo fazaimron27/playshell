@@ -146,6 +146,9 @@ type ProgressStage int
 
 const (
 	ProgressControl ProgressStage = iota
+	// ProgressPlaybackStage carries a backend playback stage name in
+	// StageName (player.StageResolving / StageCaptions / StagePlaying).
+	ProgressPlaybackStage
 	ProgressPosition
 	ProgressChapters
 	ProgressPaused
@@ -158,6 +161,7 @@ type playProgress struct {
 	Ref        string
 	Stage      ProgressStage
 	Control    ControlState // ProgressControl
+	StageName  string       // ProgressStage (player.StageResolving / StageCaptions / StagePlaying)
 	PositionMs int64        // ProgressPosition
 	DurationMs int64        // ProgressPosition
 	Chapters   int          // ProgressChapters

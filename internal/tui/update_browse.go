@@ -186,43 +186,17 @@ func playSelected(m Model) (Model, tea.Cmd) {
 	return startPlay(m, play)
 }
 
-// startPlay is the single funnel every play routes through (playmark's
-// PlaybackActions.start_play/4, minimal form): stamps a fresh ref, sets
-// Playing, and spawns the player call. The browse mode is restored by
-// commitPlayResult once the play ends.
-func startPlay(m Model, item playItem) (Model, tea.Cmd) {
-	ref := newRef()
-	title := item.Title
-	author := item.Author
-	m.Playing = &Playing{
-		Ref:        ref,
-		Title:      title,
-		Author:     author,
-		Local:      item.Local,
-		ReturnMode: m.Mode,
-	}
-	m.Mode = ModePlaying
-	m.Status = nil
-
-	cmd := spawn(ref, func() tea.Msg {
-		res, err := callPlayer(m.Deps.Player, item, player.Opts{
-			Title:  &title,
-			Author: author,
-		})
-		return playResult{Status: res.Status, Err: err}
-	})
-	return m, cmd
-}
-
 // callPlayer runs one player call and classifies its exit, mapping the
-// backend's Reason strings onto the TUI's PlayStatus.
-func callPlayer(p player.Player, item playItem, opts player.Opts) (playStatusRes, error) {
+// backend's Reason strings onto the TUI's PlayStatus. The context comes from
+// the play's own cancellable context (update_playback.go's launchPlay), so a
+// cancel or takeover asks the player to exit through its ctx.
+func callPlayer(p player.Player, item playItem, ctx context.Context, opts player.Opts) (playStatusRes, error) {
 	var res player.Result
 	var err error
 	if item.Local {
-		res, err = p.PlayLocal(contextOf(), item.URL, opts)
+		res, err = p.PlayLocal(ctx, item.URL, opts)
 	} else {
-		res, err = p.Play(contextOf(), item.URL, opts)
+		res, err = p.Play(ctx, item.URL, opts)
 	}
 	return playStatusRes{Status: classifyPlay(res, err)}, err
 }
@@ -1072,9 +1046,18 @@ func handleChannelPlaylistsFilterKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 // --- playing (preparation) mode --------------------------------------------------------
 
 // handlePlayingKey: the preparation mode's only key is Esc, which cancels the
-// play without killing the work (playmark's cancel_play/1).
+// play (playmark's cancel_play/1). Cancel means stop waiting, not kill: the
+// context is cancelled (asking the player to exit if it already launched),
+// Playing is cleared so late reports fail the ref guard, and the mode returns
+// to where the play was started. A queued item is deliberately not removed
+// and the queue does not advance: cancelling is not completing.
 func handlePlayingKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	if msg.Type == tea.KeyEsc {
+		if m.Playing == nil {
+			m.Mode = ModeList
+			return setStatus(m, "Canceled")
+		}
+		cancelHandle(m.Playing.Ref)
 		returnMode := modeOrList(m.Playing.ReturnMode)
 		m = cancelPlay(m)
 		m.Mode = returnMode

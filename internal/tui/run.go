@@ -20,6 +20,11 @@ func Run(deps Deps, opts ...tea.ProgramOption) error {
 		opts = append(opts, tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout))
 	}
 	p := tea.NewProgram(program{Model: model, initCmd: cmd}, opts...)
+	// Install the sender so the playback task's progress callback (running on
+	// its own goroutine) can deliver playProgress messages into the Update
+	// loop, the Go counterpart of playmark's send(parent, {:play_progress, ...}).
+	setProgramSender(p.Send)
+	defer setProgramSender(nil)
 	_, err := p.Run()
 	return err
 }
