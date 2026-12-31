@@ -487,14 +487,17 @@ func (m Model) commitPlayResult(msg playResult) (Model, tea.Cmd) {
 		return setStatus(m, "Playback failed: "+msg.Err.Error())
 	}
 
-	// The final checkpoint: a stopped play persists its last folded position
-	// (nil when no position ever arrived); a completed play clears the
-	// checkpoint — nothing is left to resume. An unknown exit leaves history
-	// untouched rather than guessing.
+	// The final checkpoint: a stopped play persists its last folded position,
+	// but only when one arrived — with no position there is nothing newer to
+	// save, and writing nil would wipe an earlier checkpoint. A completed play
+	// clears the checkpoint: nothing is left to resume. An unknown exit leaves
+	// history untouched rather than guessing.
 	if m.Deps.History != nil {
 		switch msg.Status {
 		case PlayStopped:
-			_ = m.Deps.History.UpdateCheckpoint(playing.URL, playing.PositionMs, playing.DurationMs)
+			if playing.PositionMs != nil {
+				_ = m.Deps.History.UpdateCheckpoint(playing.URL, playing.PositionMs, playing.DurationMs)
+			}
 		case PlayCompleted:
 			_ = m.Deps.History.UpdateCheckpoint(playing.URL, nil, nil)
 		}

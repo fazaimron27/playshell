@@ -429,6 +429,29 @@ func TestStoppedPlayWritesCheckpoint(t *testing.T) {
 	}
 }
 
+func TestStoppedPlayWithoutPositionKeepsExistingCheckpoint(t *testing.T) {
+	plays := newBlockingPlayer()
+	defer close(plays.release)
+	hist := &trackingHistory{
+		items: []store.HistoryItem{{ID: 1, Title: "A", URL: "https://youtu.be/a", ResumePositionMs: ptrI64(90000)}},
+	}
+	m := browseModel(t, Deps{Player: plays, History: hist})
+
+	m, _ = startPlay(m, playItem{Title: "A", URL: "https://youtu.be/a"})
+	// The saved checkpoint stages the prompt; answer "n" (start over),
+	// which clears the checkpoint and launches from zero.
+	m, _ = m.Update(key("n"))
+	before := len(hist.checkpointURL)
+	// No position ever folds; the play then stops. Writing nil here would
+	// wipe whatever checkpoint exists; a stop with no position must not call
+	// UpdateCheckpoint at all.
+	m, _ = m.Update(playResult{Ref: m.Playing.Ref, Status: PlayStopped})
+	if len(hist.checkpointURL) != before {
+		t.Errorf("UpdateCheckpoint called (%v) with no position; want no checkpoint write",
+			hist.checkpointURL[before:])
+	}
+}
+
 func TestCompletedPlayClearsCheckpoint(t *testing.T) {
 	plays := newBlockingPlayer()
 	defer close(plays.release)
