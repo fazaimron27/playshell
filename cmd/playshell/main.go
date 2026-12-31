@@ -32,7 +32,9 @@ func main() {
 }
 
 // run parses args and dispatches to a subcommand. It is separate from main so
-// the dispatch logic is testable without starting the real TUI.
+// the dispatch logic is testable without starting the real TUI. Both the TUI
+// and the debug subcommand run the system check after loading config and
+// before doing anything else.
 func run(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
 		return runTUI(stdout)
@@ -40,10 +42,25 @@ func run(args []string, stdout io.Writer) error {
 
 	switch args[0] {
 	case "debug":
-		return debug.Run(args[1:], stdout)
+		return runDebug(args[1:], stdout)
 	default:
 		return fmt.Errorf("unknown subcommand %q (usage: playshell [debug])", args[0])
 	}
+}
+
+// runDebug loads the user configuration, verifies the required executables are
+// on PATH (mirroring runTUI and playmark's SystemCheck), then runs the debug
+// diagnostics. The check comes first so a missing program fails with install
+// hints rather than a downstream exec error.
+func runDebug(args []string, stdout io.Writer) error {
+	settings, err := config.Load(config.DefaultPath())
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	if err := systemcheck.Check(settings); err != nil {
+		return err
+	}
+	return debug.Run(args, stdout)
 }
 
 // runTUI loads the user configuration, verifies the required executables are
@@ -59,9 +76,8 @@ func runTUI(stdout io.Writer) error {
 
 	// System check before the TUI: only yt-dlp and the configured player are
 	// required, not every player (playmark's SystemCheck.verify).
-	if missing := systemcheck.Missing(settings.Player); len(missing) > 0 {
-		fmt.Fprint(stdout, systemcheck.Message(settings.Player, missing))
-		return fmt.Errorf("missing required programs: %v", missing)
+	if err := systemcheck.Check(settings); err != nil {
+		return err
 	}
 
 	db, err := store.Open(store.DefaultPath())
