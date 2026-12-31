@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/fazaimron27/playshell/internal/config"
 )
 
 // installHints maps each required program to its install-hint URL, mirroring
@@ -19,9 +21,24 @@ var installHints = map[string]string{
 	"ffplay": "https://ffmpeg.org/download.html",
 }
 
+// Check verifies that yt-dlp and the configured media player are on the
+// PATH. It returns nil when every requirement is satisfied, otherwise an error
+// naming each missing program with its install hint (Message). Discord Rich
+// Presence is deliberately not checked: it is excluded from playshell and its
+// absence must never block the TUI or the debug subcommand.
+func Check(settings config.Settings) error {
+	missing := Missing(settings.Player)
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("missing required programs: %s\n\n%s",
+		strings.Join(missing, ", "),
+		strings.TrimRight(Message(settings.Player, missing), "\n"))
+}
+
 // Missing returns the required executables that are not on the PATH, in
 // required order: yt-dlp plus the configured player. An empty result means
-// every requirement is satisfied.
+// every requirement is satisfied. It is the lower-level query Check builds on.
 func Missing(player string) []string {
 	required := []string{"yt-dlp", player}
 	var missing []string
@@ -35,7 +52,8 @@ func Missing(player string) []string {
 
 // Message words the missing-executable error playshell prints before exiting:
 // the requirement list, each program's install hint, and a note on where the
-// player is configured (mirroring playmark's SystemCheck.log_missing).
+// player is configured (mirroring playmark's SystemCheck.log_missing). Check
+// is the entry point that wraps it in an error.
 func Message(player string, missing []string) string {
 	var sb strings.Builder
 	sb.WriteString("playshell requires the following programs, but they were not found on your PATH:\n\n")

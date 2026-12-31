@@ -5,7 +5,78 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/fazaimron27/playshell/internal/config"
 )
+
+// writeExecutable places an executable stub named name in dir.
+func writeExecutable(t *testing.T, dir, name string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckFailsWhenYtDlpMissing(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	writeExecutable(t, dir, "mpv")
+
+	err := Check(config.Settings{Player: "mpv"})
+
+	if err == nil {
+		t.Fatal("Check() = nil, want missing yt-dlp error")
+	}
+	for _, want := range []string{"yt-dlp", "https://github.com/yt-dlp/yt-dlp#installation"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Check() error missing %q:\n%s", want, err.Error())
+		}
+	}
+}
+
+func TestCheckFailsWhenConfiguredPlayerMissing(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	writeExecutable(t, dir, "yt-dlp")
+
+	err := Check(config.Settings{Player: "vlc"})
+
+	if err == nil {
+		t.Fatal("Check() = nil, want missing vlc error")
+	}
+	for _, want := range []string{"vlc", "https://www.videolan.org/vlc/"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Check() error missing %q:\n%s", want, err.Error())
+		}
+	}
+}
+
+func TestCheckRequiresOnlyConfiguredPlayer(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	// mpv is configured; vlc and ffplay are deliberately absent.
+	writeExecutable(t, dir, "yt-dlp")
+	writeExecutable(t, dir, "mpv")
+
+	if err := Check(config.Settings{Player: "mpv"}); err != nil {
+		t.Errorf("Check(mpv) = %v, want nil when only yt-dlp and mpv are present", err)
+	}
+}
+
+func TestCheckSucceedsForEachConfiguredPlayer(t *testing.T) {
+	for _, player := range []string{"mpv", "vlc", "ffplay"} {
+		t.Run(player, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			writeExecutable(t, dir, "yt-dlp")
+			writeExecutable(t, dir, player)
+
+			if err := Check(config.Settings{Player: player}); err != nil {
+				t.Errorf("Check(%s) = %v, want nil", player, err)
+			}
+		})
+	}
+}
 
 func TestMissingFindsMissingExecutables(t *testing.T) {
 	dir := t.TempDir()
