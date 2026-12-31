@@ -133,8 +133,8 @@ move by a fixed step.
 Bookmarks view:
 
 - `j` / `k` (or arrow keys) — move the selection
-- `a` — add a bookmark: type/paste a YouTube URL, `Enter` fetches its title and
-  channel and saves it, `Esc` cancels
+- `a` — add a bookmark: type/paste a YouTube URL and press `Enter`; it is saved
+  with the URL as its title (no metadata is fetched on this path), `Esc` cancels
 - `d` — delete the selected bookmark (`y` confirms, any other key cancels)
 - `Enter` — play the selected video in the configured player
 - `/` — filter the list (see [Filtering](#filtering))
@@ -146,9 +146,8 @@ Playlists tabs live. Channel contents are fetched fresh with
 `yt-dlp --flat-playlist` and never stored, so they stay current.
 
 - `a` — add a subscription: paste a channel URL (e.g.
-  `https://www.youtube.com/@handle`), `Enter` resolves the channel name
-  and saves it. A pasted tab suffix (`/videos`, `/streams`, `/shorts`, ...) is
-  stripped, so `.../@handle/videos` and `.../@handle` are the same subscription
+  `https://www.youtube.com/@handle`) and press `Enter`; it is stored as entered
+  (the URL is not validated or canonicalized, and no channel name is resolved)
 - `d` — unsubscribe from the selected channel (`y` confirms, any other key cancels)
 - `Enter` — open the channel and list its latest videos
 - `/` — filter the list (see [Filtering](#filtering))
@@ -179,8 +178,9 @@ an API key.
 
 Search keeps its own rows, cursor, and filter, so opening it over Locals still
 treats results as YouTube videos and closing it restores the original list and
-filter. Search and Explore are sibling overlays and do not open over each other.
-Results follow YouTube's relevance ranking (not strictly date-sorted).
+filter. Search and Explore are sibling overlays: both open only from the base
+lists, a videos listing, or the channel-playlist level, so neither opens over
+the other. Results follow YouTube's relevance ranking (not strictly date-sorted).
 
 Explore: press `E` from any view or video list to fetch YouTube's recommended
 homepage and browse it. Explore is fetched fresh and is not persisted. It honors
@@ -199,11 +199,11 @@ those and shows only directly playable videos and Shorts, each with **Duration**
 and **Views** columns.
 
 Playlists view: save a YouTube playlist and browse its current videos. Only the
-canonical playlist URL, title, and channel are stored; entries are fetched live
-with `yt-dlp --flat-playlist` whenever the playlist is opened. Equivalent direct
-and `watch?...&list=...` links normalize to one saved playlist.
+URL, title, and channel are stored; entries are fetched live with
+`yt-dlp --flat-playlist` whenever the playlist is opened.
 
-- `a` — add a playlist URL, resolving and saving its title and channel
+- `a` — add a playlist URL; it is stored as entered with the URL as its title
+  (no metadata is fetched and the URL is not canonicalized on this path)
 - `d` — remove the selected saved playlist (`y` confirms)
 - `Enter` — fetch and open up to `playlist_limit` current, available videos in
   playlist order
@@ -223,8 +223,9 @@ Registrations remain saved when a directory or removable drive is disconnected;
 opening it then reports that it is offline or unavailable, and it can be opened
 again after the same path returns.
 
-- `a` — register a directory: type a path (e.g. `~/Videos`), `Enter` verifies
-  it and saves it under the directory's name
+- `a` — register a directory: type a path (e.g. `/home/you/Videos`) and press
+  `Enter`; the path is stored as entered under its basename (no existence check
+  and no `~` expansion)
 - `d` — remove the selected directory (`y` confirms, any other key cancels)
 - `Enter` — open the directory and list its child folders and media files
 - `/` — filter the list (see [Filtering](#filtering))
@@ -239,8 +240,11 @@ folder):
   playlist does not auto-bookmark; local files cannot be bookmarked)
 - `s` / `v` / `p` — from a channel's directly playable Videos or Streams list,
   switch to Streams, Videos, or the channel's playlist-container list. Playing a
-  live entry joins at the live edge. These keys do not switch tabs inside a
-  selected playlist's videos or local files.
+  live entry joins at the live edge. Inside a saved playlist's videos or local
+  files these keys do not switch tabs. Inside a channel playlist container's
+  videos, `s`/`v`/`p` are still wired to the channel tab switch path, but the
+  playlist result clears the channel context, so they do nothing there in
+  practice.
 - `e` / `n` — append the selected video to the queue, or queue it to play next
 - `/` — filter the list (see [Filtering](#filtering))
 - `Esc` — back to the parent local folder, or to the view the source was opened
@@ -257,11 +261,13 @@ Network, shell, and playback work runs in background tasks so the UI never
 freezes. Fetching and loading can be canceled with `Esc`.
 
 Playback does not take over the app. While the stream is being resolved and
-captions fetched, the screen shows a step-by-step panel — that takes real time
+captions fetched, the screen shows a preparation panel naming the video, its
+channel, and whether the player is controllable yet — that takes real time
 (YouTube metadata is slow: tens of seconds is normal, longer on a cold cache), so
 `Esc` cancels and takes you back without ever starting the player. Once the player
 is actually up, you get the list back and keep browsing — a one-line strip above
-the footer names what is playing. From there:
+the footer names what is playing (with the player's executable name in brackets).
+From there:
 
 - `Enter` on another video **replaces** the running one, saving your position in
   the video you left. This needs a control connection to the player, so it works
@@ -285,11 +291,10 @@ bookmarks. Press `/` to filter it as you type:
 - `/` — open the filter field over the current list (bookmarks, subscriptions,
   saved playlists, channel playlist containers, locals, a video list, or Search results)
 - type to narrow the list live (case-insensitive substring over the visible
-  columns — title/channel, name/URL, name/path, or video title); the highlighted
-  block marks the current editing position, and `Left`/`Right`, `Home`/`End`,
-  `backspace`, and `delete` can correct text at that position
+  columns — title/channel, name/URL, name/path, or video title); `backspace`
+  deletes the last character
 - `Enter` or `Esc` — close the field, **keeping** the term (the list stays
-  narrowed and the title shows e.g. `Bookmarks — "news" (3/12)`)
+  narrowed; the header keeps naming the section e.g. `playshell — Bookmarks`)
 - `Esc` again (with the field closed) — clear the filter
 - `/` again — reopen the field prefilled with the current term to edit it
 
@@ -325,7 +330,10 @@ a video is playing. In the queue manager:
 - `Enter` — start playing from the top. With a player already running this goes
   through the ordinary takeover path, replacing it.
 - `Esc` — close the manager, back to where you opened it from
-- `q` — quit playshell
+- `q` — close the manager, back to where you opened it from (it does not quit
+  the app; with a player running, the global `q` interception stops the player
+  and quits instead). NOTE: the footer still hints `q: quit` for the modal while
+  the handler actually closes it.
 
 Once playback starts from the queue, it auto-advances: each completed item is
 dropped and the next one starts automatically — one player at a time, never two
@@ -345,13 +353,13 @@ outright, so it survives restarts. Replaying a video you've already watched just
 moves it back to the top rather than adding a duplicate.
 
 For mpv and VLC, playshell also checkpoints the position of finite, seekable media
-after the first 10 seconds. Playing the same YouTube video or local path again
-prompts to resume, start over, or cancel — except from the queue, which honours a
-checkpoint silently rather than interrupting unattended playback with a question.
-Checkpoints are cleared at EOF or near the final 30 seconds, and are updated
-periodically so they survive an application or player interruption. Replacing a
-playing video, and quitting with `q`, both checkpoint the video you left.
-Live/non-seekable media and ffplay are not checkpointed.
+after the first 10 seconds. Playing the same YouTube video again prompts to
+resume, start over, or cancel — except from the queue, which honours a checkpoint
+silently rather than interrupting unattended playback with a question. Local
+files never prompt. Checkpoints are cleared at EOF or near the final 30 seconds,
+and are updated periodically so they survive an application or player
+interruption. Replacing a playing video, and quitting with `q`, both checkpoint
+the video you left. Live/non-seekable media and ffplay are not checkpointed.
 
 Open history with `H` from any list, including Search and Explore results or while
 a video is playing. In the History overlay:
@@ -363,7 +371,9 @@ a video is playing. In the History overlay:
 - `d` — remove the selected entry (`y` confirms, any other key cancels)
 - `c` — clear the whole history (`y` confirms, any other key cancels)
 - `Esc` — close, back to where you opened it from
-- `q` — quit playshell
+- `q` — close the overlay, back to where you opened it from (it does not quit
+  the app; with a player running, the global `q` interception stops the player
+  and quits instead)
 
 History is unbounded — it keeps everything until you clear it.
 
@@ -411,8 +421,7 @@ Translations come in two shapes, and playshell prefers the better one:
   first, then translation: two lossy passes, so expect rougher results.
 
 Given a choice, playshell translates an uploader track in a language you listed,
-then any other uploader track, then the transcript. The Now Playing panel labels
-which tier you got, so a bad caption is attributable.
+then any other uploader track, then the transcript.
 
 Captions can't ride along with the video stream, because YouTube needs a
 different yt-dlp "player client" for each. The client that returns a playable
@@ -429,7 +438,7 @@ Local files need no download. mpv and VLC can auto-load a matching sidecar
 ### Chapters
 
 When captions are enabled on mpv or VLC, the same metadata probe that selects a
-caption track also reports the video's chapter count, which the "Now playing"
+caption track also reports the video's chapter count, which the preparation
 panel shows (e.g. `12 chapters`). This is informational only — playshell does no
 chapter seeking. mpv navigates chapters natively (it drives yt-dlp and receives
 the YouTube URL directly); VLC and ffplay play a pre-resolved stream that carries
