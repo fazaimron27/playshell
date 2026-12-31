@@ -90,6 +90,10 @@ type Playing struct {
 	// Origin names where the play came from; a queue-origin play advances
 	// the queue on completion instead of returning to a browse mode.
 	Origin PlayOrigin
+	// QueueID is the queue item this play represents (nonzero for a
+	// queue-origin play). It is what gets removed on advance, rather than the
+	// in-memory head, which may have been reordered meanwhile.
+	QueueID int64
 	// StartPositionMs is the resume offset the play launched with (the
 	// checkpoint the resume prompt honoured, or nil from the start).
 	StartPositionMs *int64

@@ -221,6 +221,8 @@ func TestQueueStoppedPlayReturnsToBrowseWithReason(t *testing.T) {
 	// the browse mode the queue was opened from (QueueReturn) — it does not
 	// force the queue modal open, and it does not advance the queue. The
 	// queue auto-advance lives in the 6.4 playback funnel's commitPlayResult.
+	// A position was folded first, so the stop can honestly say it was saved.
+	m2, _ = m2.Update(playProgress{Ref: ref, Stage: ProgressPosition, PositionMs: 30000, DurationMs: 300000})
 	m3, _ := m2.Update(playResult{Ref: ref, Status: PlayStopped})
 	if m3.Mode != ModeList {
 		t.Errorf("Mode after stopped play = %v, want ModeList (the mode the queue was opened from)", m3.Mode)

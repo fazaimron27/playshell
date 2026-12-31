@@ -127,7 +127,17 @@ func (c *Control) Run(ctx context.Context, argsFun func(endpoint string) []strin
 	}
 	defer cleanup()
 
-	proc := c.launchProc(ctx, argsFun(endpoint))
+	// The process is deliberately launched on a context that is NOT the
+	// play's ctx. Cancelling the play's ctx is the stop signal: the monitor
+	// loop reacts to it by writing a quit command to the player's control
+	// socket (requestQuit) so the player exits cleanly and `finish`
+	// classifies it as stopped and checkpoints as usual. If the process
+	// itself inherited the cancellable ctx, exec.CommandContext would SIGKILL
+	// it the moment the play was cancelled, the socket quit would never be
+	// delivered, and the play would surface as a failure ("signal: killed")
+	// with no final checkpoint. The pre-launch ctx.Err() check above is still
+	// what keeps an already-cancelled play from flashing a player open.
+	proc := c.launchProc(context.WithoutCancel(ctx), argsFun(endpoint))
 
 	conn := c.connect(endpoint, proc, progress)
 	st := &controlState{kind: c.kind, seekable: c.kind == KindVlc}

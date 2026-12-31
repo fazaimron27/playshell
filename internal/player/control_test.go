@@ -544,3 +544,120 @@ func TestFinishClassification(t *testing.T) {
 		t.Errorf("error-path checkpoint = %+v, want position 50000", e)
 	}
 }
+
+// TestControlStopAsksPlayerToQuitRatherThanKillingIt pins the Critical fix:
+// cancelling the play's ctx must be a stop signal delivered over the control
+// socket, not a process kill. The launcher is shaped like the real backends'
+// `exec.CommandContext(ctx, ...)` — its process is bound to the ctx it was
+// given, so if Control handed it the cancellable play ctx the process would be
+// killed the moment the play was cancelled. Instead the launcher must receive
+// a ctx that stays alive, and cancelling the play ctx must make the monitor
+// loop write the quit command to the socket so finish classifies a clean stop.
+func TestControlStopAsksPlayerToQuitRatherThanKillingIt(t *testing.T) {
+	c := NewControl(KindMpv)
+	controlEnd, playerEnd, received := pipePair(t)
+	c.dial = func(network, address string) (net.Conn, error) { return controlEnd, nil }
+
+	launched := make(chan struct{})
+	launchCtxErr := make(chan error, 1)
+	release := make(chan struct{})
+	c.launch = func(ctx context.Context, args []string) error {
+		close(launched)
+		// Like exec.CommandContext's process wait: the launcher notices the
+		// ctx it was given if it is cancelled. It stays blocked until the
+		// test releases it (playing the player's own exit after quit).
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			launchCtxErr <- ctx.Err()
+			return ctx.Err()
+		}
+	}
+
+	playCtx, cancel := context.WithCancel(context.Background())
+	progress, events := collectProgress()
+	type runResult struct {
+		result Result
+		err    error
+	}
+	runs := make(chan runResult, 1)
+	go func() {
+		r, err := c.Run(playCtx, func(endpoint string) []string {
+			return []string{endpoint}
+		}, progress)
+		runs <- runResult{r, err}
+	}()
+
+	<-launched
+	// The socket connects; drain the observe commands.
+	for i := 0; i < 4; i++ {
+		select {
+		case <-received:
+		case <-time.After(5 * time.Second):
+			t.Fatal("mpv observe commands never arrived")
+		}
+	}
+	// Feed a seekable position so finish classifies the exit as stopped and
+	// checkpoints it.
+	writeLine(t, playerEnd, `{"event":"property-change","name":"seekable","data":true}`)
+	writeLine(t, playerEnd, `{"event":"property-change","name":"time-pos","data":30}`)
+	writeLine(t, playerEnd, `{"event":"property-change","name":"duration","data":300}`)
+	waitForEvent(t, events, EventCheckpoint)
+
+	// Now cancel the play: this is the stop signal.
+	cancel()
+
+	// The monitor loop must write the quit command to the socket.
+	select {
+	case line := <-received:
+		if line != `{"command":["quit"]}` {
+			t.Errorf("quit command = %q, want %q", line, `{"command":["quit"]}`)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("monitor loop never wrote the quit command after cancel")
+	}
+	// The process launcher must NOT have observed the play ctx cancelled.
+	select {
+	case err := <-launchCtxErr:
+		t.Fatalf("launcher's ctx was cancelled (%v) — the player would be killed, not asked to quit", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// The player exits cleanly on its own (as mpv does after quit).
+	close(release)
+	select {
+	case rr := <-runs:
+		if rr.err != nil {
+			t.Fatalf("Run error = %v, want a clean stopped result", rr.err)
+		}
+		if rr.result.Reason != ReasonStopped {
+			t.Errorf("Run reason = %q, want %q", rr.result.Reason, ReasonStopped)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run never returned after the player closed")
+	}
+}
+
+// TestControlCancelledBeforeRunDoesNotLaunch: a play cancelled during
+// preparation must not flash a player open (the pre-launch ctx.Err() check).
+func TestControlCancelledBeforeRunDoesNotLaunch(t *testing.T) {
+	c := NewControl(KindMpv)
+	launched := false
+	c.launch = func(ctx context.Context, args []string) error {
+		launched = true
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err := c.Run(ctx, func(endpoint string) []string { return []string{endpoint} }, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got.Reason != ReasonStopped {
+		t.Errorf("Run reason = %q, want %q", got.Reason, ReasonStopped)
+	}
+	if launched {
+		t.Error("player was launched for an already-cancelled play")
+	}
+}

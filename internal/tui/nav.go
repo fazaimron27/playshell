@@ -70,6 +70,10 @@ type playItem struct {
 	URL    string
 	Author *string
 	Local  bool
+	// QueueID is the queue row this item came from (zero when not from the
+	// queue). The play funnel stores it on Playing and removes that exact row
+	// when the queue advances.
+	QueueID int64
 }
 
 // playableVideo builds the source-agnostic play item for a YouTube video

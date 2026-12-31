@@ -27,9 +27,9 @@ import (
 //     populated — "a player is running" and "the TUI is locked" are
 //     deliberately separate facts.
 //   - Playback does not kill tasks. Cancelling (Esc, X) or replacing
-//     (takeover) cancels the play's context; the spawned player call observes
-//     it, and any late report under the old ref fails the stale-ref guard in
-//     Update.
+//     (takeover) cancels the play's context, which makes Control's monitor loop
+//     write a socket quit so the player exits cleanly, and any late report
+//     under the old ref fails the stale-ref guard in Update.
 
 // PlayOrigin names where a play came from, which decides how its exit is
 // committed: a queue-origin play advances the queue silently, a browse-origin
@@ -70,20 +70,46 @@ type playHandle struct {
 // transition), exactly as playmark keeps the task pid in its playing map.
 var playHandles = map[string]*playHandle{}
 
+// playHandlesMu guards playHandles: the playback goroutine interacts with the
+// map only via cancel (the cancel functions are safe for concurrent use), but
+// tests and the runtime may run concurrently with a player call's return.
+var playHandlesMu sync.Mutex
+
 // programSender delivers a playProgress message from a player goroutine into
 // the Bubble Tea program. Run installs Program.Send for the duration of the
-// loop; nil outside Run (unit tests call Update directly). Guarded by
-// programSenderMu because the playback goroutine reads it while Run's defer
-// clears it.
+// loop; nil outside Run (unit tests call Update directly). Writes run on a
+// dedicated goroutine fed by a buffered channel, so a playback goroutine can
+// never block on a program whose Update loop is busy (e.g. inside stopPlayer's
+// bounded wait).
 var (
 	programSenderMu sync.Mutex
 	programSender   func(tea.Msg)
+	progressQueue   chan tea.Msg
 )
+
+// progressQueueSize bounds how many progress messages may be buffered while
+// the Update loop is busy. Old messages are dropped when full (progress is
+// best-effort; the next report carries the current state).
+const progressQueueSize = 64
 
 func setProgramSender(fn func(tea.Msg)) {
 	programSenderMu.Lock()
+	defer programSenderMu.Unlock()
 	programSender = fn
-	programSenderMu.Unlock()
+	if progressQueue != nil {
+		close(progressQueue)
+		progressQueue = nil
+	}
+	if fn == nil {
+		return
+	}
+	progressQueue = make(chan tea.Msg, progressQueueSize)
+	queue := progressQueue
+	go func() {
+		for msg := range queue {
+			fn(msg)
+		}
+	}()
 }
 
 // stopPlayerWait bounds how long stopPlayer waits for the outgoing play to
@@ -162,7 +188,7 @@ func takeover(m Model, item playItem) (bool, string) {
 	if m.Playing.Control == ControlReady {
 		return false, ""
 	}
-	return true, "Can't be interrupted"
+	return true, "Can't be interrupted — press e to queue"
 }
 
 // launchPlay starts the play for real: stops any outgoing player, stamps the
@@ -179,9 +205,11 @@ func launchPlay(m Model, item playItem, origin PlayOrigin, returnMode Mode, star
 	ref := newRef()
 	ctx, cancel := context.WithCancel(contextOf())
 	handle := &playHandle{cancel: cancel, done: make(chan struct{})}
+	playHandlesMu.Lock()
 	playHandles[ref] = handle
+	playHandlesMu.Unlock()
 
-	control := seedControl(m.Deps.Player)
+	state := seedControl(m.Deps.Player)
 	title, author := item.Title, item.Author
 	m.Playing = &Playing{
 		Ref:             ref,
@@ -190,8 +218,9 @@ func launchPlay(m Model, item playItem, origin PlayOrigin, returnMode Mode, star
 		Author:          author,
 		Local:           item.Local,
 		Origin:          origin,
+		QueueID:         item.QueueID,
 		ReturnMode:      returnMode,
-		Control:         control,
+		Control:         state,
 		Paused:          false,
 		Presence:        PresenceOff,
 		Chapters:        nil,
@@ -206,6 +235,11 @@ func launchPlay(m Model, item playItem, origin PlayOrigin, returnMode Mode, star
 
 	history := m.Deps.History
 	url := item.URL
+	// Keep the in-memory history list (the history modal's rows and the
+	// checkpoint lookup) in step with the store's upsert: the play is
+	// prepended, an existing row for the same URL replaced, and any stored
+	// checkpoint preserved.
+	m = rememberPlayed(m, item)
 	progress := func(e player.Event) {
 		// Checkpoints are persisted from inside the playback task (playmark's
 		// `{:checkpoint, ...}` callback), so a stop that races the VM halt
@@ -224,19 +258,22 @@ func launchPlay(m Model, item playItem, origin PlayOrigin, returnMode Mode, star
 		}
 	}
 
-	if history != nil {
-		if _, err := history.Record(store.HistoryItem{
-			Title:  item.Title,
-			URL:    item.URL,
-			Author: item.Author,
-			Local:  item.Local,
-		}); err != nil && m.Status == nil {
-			msg := "Could not record history: " + err.Error()
-			m.Status = &msg
-		}
-	}
-
 	cmd := spawn(ref, func() tea.Msg {
+		// History record runs inside the playback task, not in Update: the
+		// non-blocking task model says Update never blocks on I/O. It happens
+		// after any resume choice (this function is only reached post-choice)
+		// and immediately before the player call starts; a failed write is
+		// reported to the UI but never fails the play.
+		if history != nil {
+			if _, err := history.Record(store.HistoryItem{
+				Title:  item.Title,
+				URL:    item.URL,
+				Author: item.Author,
+				Local:  item.Local,
+			}); err != nil {
+				deliverProgress(playStatusMsg{Text: "Could not record history: " + err.Error()})
+			}
+		}
 		res, err := callPlayer(m.Deps.Player, item, ctx, player.Opts{
 			Title:           &title,
 			Author:          author,
@@ -256,16 +293,21 @@ func launchPlay(m Model, item playItem, origin PlayOrigin, returnMode Mode, star
 // unrecognised is assumed uncontrollable — refusing takeover is recoverable,
 // waiting forever for a report that never arrives is not.
 func seedControl(p player.Player) ControlState {
-	if p != nil && p.Executable() == "ffplay" {
+	if p == nil {
 		return ControlNone
 	}
-	return ControlPending
+	switch p.Executable() {
+	case "mpv", "vlc":
+		return ControlPending
+	default:
+		return ControlNone
+	}
 }
 
 // progressMsgFor converts one player progress Event into the TUI's progress
 // message. Position and checkpoint events both update the displayed position;
 // duration and checkpoint-clears carry nothing the TUI shows.
-func progressMsgFor(ref string, e player.Event) (playProgress, bool) {
+func progressMsgFor(ref string, e player.Event) (tea.Msg, bool) {
 	switch e.Kind {
 	case player.EventStage:
 		return playProgress{Ref: ref, Stage: ProgressPlaybackStage, StageName: e.Stage}, true
@@ -279,38 +321,60 @@ func progressMsgFor(ref string, e player.Event) (playProgress, bool) {
 	case player.EventPaused:
 		return playProgress{Ref: ref, Stage: ProgressPaused, Paused: e.Paused}, true
 	}
-	return playProgress{}, false
+	return nil, false
 }
 
-// deliverProgress sends a progress message into the program when Run has
-// installed its sender; outside Run (unit tests) it drops, and tests deliver
-// playProgress through Update directly.
+// playStatusMsg reports a non-fatal message from the playback goroutine to the
+// Update loop as a footer status. Delivered the same way as progress, so a
+// goroutine never mutates the Model.
+type playStatusMsg struct {
+	Text string
+}
+
+// deliverProgress hands a message from a playback goroutine to the program
+// without blocking the goroutine. Outside Run (unit tests) the messages drop,
+// and tests deliver progress through Update directly.
 func deliverProgress(msg tea.Msg) {
 	programSenderMu.Lock()
-	sender := programSender
-	programSenderMu.Unlock()
-	if sender != nil {
-		sender(msg)
+	defer programSenderMu.Unlock()
+	if progressQueue == nil {
+		return
+	}
+	select {
+	case progressQueue <- msg:
+	default:
+		// The queue is full: the Update loop is busy. Progress is
+		// best-effort; the next report carries the current state.
 	}
 }
 
-// returnModeFor resolves the mode an ended play restores the user to: the
-// queue's saved return mode for a queue-origin play, the current mode
-// otherwise (playmark's return_mode/2, limited to the port's modes). A play
-// that ends on its own does not move the user.
+// returnModeFor resolves the mode an ended play restores the user to
+// (playmark's return_mode/2): a queue-origin play returns to the queue's saved
+// mode, a history play returns to what the history modal was opened over, the
+// queue modal returns to what it was opened over, and anything else returns to
+// the current mode. A play that ends on its own does not move the user.
 func returnModeFor(m Model, origin PlayOrigin) Mode {
-	switch origin {
-	case OriginQueue:
+	if origin == OriginQueue {
 		if m.QueueReturn != "" {
 			return m.QueueReturn
 		}
 		return ModeList
-	default:
-		if m.Mode == ModeSearchResults || m.Mode == ModeSearchFilter {
-			return ModeSearchResults
-		}
-		return modeOrList(m.Mode)
 	}
+	switch m.Mode {
+	case ModeHistory:
+		if m.HistoryReturn != "" {
+			return m.HistoryReturn
+		}
+		return ModeList
+	case ModeQueueManage:
+		if m.QueueReturn != "" {
+			return m.QueueReturn
+		}
+		return ModeList
+	case ModeSearchResults, ModeSearchFilter:
+		return ModeSearchResults
+	}
+	return modeOrList(m.Mode)
 }
 
 // --- the resume prompt ----------------------------------------------------------------------
@@ -318,9 +382,18 @@ func returnModeFor(m Model, origin PlayOrigin) Mode {
 // handleResumeKey: "y" honours the checkpoint, "n" starts over (clearing the
 // stored checkpoint), Esc cancels without recording a new history play.
 // Staging never touched Playing, so a player running behind the prompt keeps
-// running untouched on Esc.
+// running untouched on Esc. Any other key is a no-op.
 func handleResumeKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	if m.PendingResume == nil {
+		// Defensive: a ModeResume with no staged prompt cannot really
+		// happen, but if it did, Esc/y/n must still release the mode rather
+		// than leaving the TUI stuck with no working key.
+		if msg.Type == tea.KeyEsc ||
+			(msg.Type == tea.KeyRunes && (string(msg.Runes) == "y" || string(msg.Runes) == "n")) {
+			m.Resume = nil
+			m.Mode = ModeList
+			return setStatus(m, "Canceled")
+		}
 		return m, nil
 	}
 	pending := m.PendingResume
@@ -335,6 +408,8 @@ func handleResumeKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	}
 	switch string(msg.Runes) {
 	case "y":
+		m.Resume = nil
+		m.PendingResume = nil
 		return launchPlay(m, pending.Item, pending.Origin, pending.ReturnMode, pending.PositionMs)
 	case "n":
 		// "n" clears the checkpoint before starting over so the saved
@@ -342,6 +417,9 @@ func handleResumeKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 		if m.Deps.History != nil {
 			_ = m.Deps.History.UpdateCheckpoint(pending.Item.URL, nil, nil)
 		}
+		m = rememberCheckpoint(m, pending.Item.URL, nil, nil)
+		m.Resume = nil
+		m.PendingResume = nil
 		return launchPlay(m, pending.Item, pending.Origin, pending.ReturnMode, nil)
 	}
 	return m, nil
@@ -380,7 +458,9 @@ func stopPlayer(m Model) (Model, tea.Cmd) {
 		return m, nil
 	}
 	ref := m.Playing.Ref
+	playHandlesMu.Lock()
 	handle, ok := playHandles[ref]
+	playHandlesMu.Unlock()
 	cancelHandle(ref)
 	if ok {
 		select {
@@ -395,9 +475,14 @@ func stopPlayer(m Model) (Model, tea.Cmd) {
 // cancelHandle cancels a play's context, which makes Control's monitor loop
 // write a quit command to the player socket.
 func cancelHandle(ref string) {
-	if handle, ok := playHandles[ref]; ok {
-		handle.cancel()
+	playHandlesMu.Lock()
+	handle, ok := playHandles[ref]
+	if ok {
 		delete(playHandles, ref)
+	}
+	playHandlesMu.Unlock()
+	if ok {
+		handle.cancel()
 	}
 }
 
@@ -478,10 +563,12 @@ func (m Model) commitPlayResult(msg playResult) (Model, tea.Cmd) {
 	}
 	playing := m.Playing
 	m.Playing = nil
+	playHandlesMu.Lock()
 	if handle, ok := playHandles[playing.Ref]; ok {
-		handle.cancel()
 		delete(playHandles, playing.Ref)
+		handle.cancel()
 	}
+	playHandlesMu.Unlock()
 	if msg.Err != nil {
 		m.Mode = playReturnMode(m, playing.ReturnMode)
 		return setStatus(m, "Playback failed: "+msg.Err.Error())
@@ -497,26 +584,36 @@ func (m Model) commitPlayResult(msg playResult) (Model, tea.Cmd) {
 		case PlayStopped:
 			if playing.PositionMs != nil {
 				_ = m.Deps.History.UpdateCheckpoint(playing.URL, playing.PositionMs, playing.DurationMs)
+				m = rememberCheckpoint(m, playing.URL, playing.PositionMs, playing.DurationMs)
 			}
 		case PlayCompleted:
 			_ = m.Deps.History.UpdateCheckpoint(playing.URL, nil, nil)
+			m = rememberCheckpoint(m, playing.URL, nil, nil)
 		}
 	}
 
 	if playing.Origin == OriginQueue {
-		if msg.Status == PlayCompleted {
-			return advanceQueue(m)
+		// ffplay has no stable position/end-reason API, so a clean exit from
+		// it is ReasonUnknown; playmark treats that as a completed queued
+		// play so the queue still advances (playback_actions.ex:687-691).
+		ffplayCleanExit := msg.Status == PlayUnknown && m.Deps.Player != nil && m.Deps.Player.Executable() == "ffplay"
+		if msg.Status == PlayCompleted || ffplayCleanExit {
+			return advanceQueue(m, playing)
 		}
-		// A stopped or failed queued item reports the reason in the footer
-		// and returns to browse with the queue refreshed, without forcing the
-		// queue modal open (playmark's stopped/failed queue items rule).
+		// A stopped queued item reports the reason in the footer and returns
+		// to browse with the queue refreshed, without forcing the queue modal
+		// open (playmark's stopped/failed queue items rule). The progress
+		// wording depends on whether anything was actually saved.
 		if m.Deps.Queue != nil {
 			if queue, err := m.Deps.Queue.List(); err == nil {
 				m.Queue = queue
 			}
 		}
 		m.Mode = playReturnMode(m, playing.ReturnMode)
-		return setStatus(m, "Playback stopped; progress saved")
+		if playing.PositionMs != nil {
+			return setStatus(m, "Playback stopped; progress saved")
+		}
+		return setStatus(m, "Playback stopped")
 	}
 
 	m.Mode = playReturnMode(m, playing.ReturnMode)
@@ -537,33 +634,49 @@ func playReturnMode(m Model, returnMode Mode) Mode {
 	return modeOrList(returnMode)
 }
 
-// advanceQueue removes the played head and, while items remain, starts the
-// next one silently — the queue never prompts for resume (playmark's
-// complete_queued_play). When the queue drains, the modal stays open over the
-// empty queue and reports "Queue finished".
-func advanceQueue(m Model) (Model, tea.Cmd) {
-	if len(m.Queue) == 0 {
-		return setStatus(m, "Queue is empty")
-	}
-	head := m.Queue[0]
-	if err := m.Deps.Queue.Remove(head.ID); err != nil {
-		return setStatus(m, "Could not advance queue: "+err.Error())
-	}
-	queue, err := m.Deps.Queue.List()
-	if err != nil {
-		return setStatus(m, "Could not reload queue: "+err.Error())
+// advanceQueue removes the item that was actually played (by QueueID, not the
+// in-memory head, which may have been reordered meanwhile) and, while items
+// remain, starts the next one silently — the queue never prompts for resume
+// (playmark's complete_queued_play). When the queue drains, the TUI returns to
+// the saved return mode (playmark's finished_mode/2) and reports "Queue
+// finished".
+func advanceQueue(m Model, played *Playing) (Model, tea.Cmd) {
+	queue := m.Queue
+	if m.Deps.Queue != nil {
+		var removeID int64
+		if played != nil {
+			removeID = played.QueueID
+		}
+		if removeID == 0 && len(m.Queue) > 0 {
+			removeID = m.Queue[0].ID
+		}
+		if removeID != 0 {
+			if err := m.Deps.Queue.Remove(removeID); err != nil {
+				return setStatus(m, "Could not advance queue: "+err.Error())
+			}
+		}
+		var err error
+		queue, err = m.Deps.Queue.List()
+		if err != nil {
+			return setStatus(m, "Could not reload queue: "+err.Error())
+		}
 	}
 	m.Queue = queue
 	m.QueueSelected = 0
 
 	if len(queue) == 0 {
+		// The queue drained: restore the mode the queue modal opened over
+		// (playmark's finished_mode/2) so the TUI isn't left locked in
+		// ModePlaying with no playing map.
+		m.Mode = playReturnMode(m, m.QueueReturn)
 		return setStatus(m, "Queue finished")
 	}
 	next := playItem{
-		Title:  queue[0].Title,
-		URL:    queue[0].URL,
-		Author: queue[0].Author,
-		Local:  queue[0].Local,
+		Title:   queue[0].Title,
+		URL:     queue[0].URL,
+		Author:  queue[0].Author,
+		Local:   queue[0].Local,
+		QueueID: queue[0].ID,
 	}
 	// The next item is a fresh launch, not a takeover of an exited player:
 	// Playing is already nil here, so launchPlay starts clean.
@@ -576,22 +689,60 @@ func advanceQueue(m Model) (Model, tea.Cmd) {
 
 // --- checkpoint lookup ------------------------------------------------------------------------
 
-// checkpointFor reads the persisted resume checkpoint for an item's URL,
-// returning nil when there is none (a first play, or a local file). The
-// lookup goes through the history seam so the funnel stays testable without a
-// database.
+// checkpointFor reads the resume checkpoint for an item's URL from the
+// in-memory history list, returning nil when there is none (a first play, or
+// a local file). Update never blocks on store I/O: m.History is loaded at
+// Init, refreshed when the history modal opens, and kept current by the play
+// funnel (rememberPlayed / rememberCheckpoint).
 func checkpointFor(m Model, item playItem) *int64 {
-	if m.Deps.History == nil {
-		return nil
-	}
-	items, err := m.Deps.History.List()
-	if err != nil {
-		return nil
-	}
-	for _, h := range items {
+	for _, h := range m.History {
 		if h.URL == item.URL {
 			return h.ResumePositionMs
 		}
 	}
 	return nil
+}
+
+// rememberPlayed mirrors the history store's upsert in memory: the played
+// URL moves to the top, its title/author/local refreshed, and any stored
+// checkpoint preserved.
+func rememberPlayed(m Model, item playItem) Model {
+	var checkpoint, duration *int64
+	for _, h := range m.History {
+		if h.URL == item.URL {
+			checkpoint, duration = h.ResumePositionMs, h.DurationMs
+			break
+		}
+	}
+	entry := store.HistoryItem{
+		Title:            item.Title,
+		URL:              item.URL,
+		Author:           item.Author,
+		Local:            item.Local,
+		PlayedAt:         time.Now().UTC(),
+		ResumePositionMs: checkpoint,
+		DurationMs:       duration,
+	}
+	next := make([]store.HistoryItem, 0, len(m.History)+1)
+	next = append(next, entry)
+	for _, h := range m.History {
+		if h.URL != item.URL {
+			next = append(next, h)
+		}
+	}
+	m.History = next
+	return m
+}
+
+// rememberCheckpoint mirrors an UpdateCheckpoint write in the in-memory
+// history list so a later replay sees the fresh position without a store read.
+func rememberCheckpoint(m Model, url string, position, duration *int64) Model {
+	for i := range m.History {
+		if m.History[i].URL == url {
+			m.History[i].ResumePositionMs = position
+			m.History[i].DurationMs = duration
+			return m
+		}
+	}
+	return m
 }

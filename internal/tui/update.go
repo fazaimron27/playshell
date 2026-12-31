@@ -84,6 +84,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			return m, nil
 		}
 		return foldProgress(m, msg)
+	case playStatusMsg:
+		return setStatus(m, msg.Text)
 	case playResult:
 		return m.commitPlayResult(msg)
 	}

@@ -263,10 +263,11 @@ func startQueue(m Model) (Model, tea.Cmd) {
 	}
 	head := m.Queue[0]
 	item := playItem{
-		Title:  head.Title,
-		URL:    head.URL,
-		Author: head.Author,
-		Local:  head.Local,
+		Title:   head.Title,
+		URL:     head.URL,
+		Author:  head.Author,
+		Local:   head.Local,
+		QueueID: head.ID,
 	}
 	return startPlay(m, item)
 }

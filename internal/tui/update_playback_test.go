@@ -2,6 +2,9 @@ package tui
 
 import (
 	"context"
+	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,17 +20,25 @@ import (
 // closed, then returns — the shape a real blocking player has. It reports every
 // target it was asked to play, so a test can prove what the funnel launched.
 type blockingPlayer struct {
-	plays   chan string
-	release chan struct{} // closed once to let everything through
+	plays     chan string
+	release   chan struct{} // closed once to let everything through
+	opts      chan player.Opts
+	cancelled chan string
 }
 
 func newBlockingPlayer() *blockingPlayer {
-	return &blockingPlayer{plays: make(chan string, 8), release: make(chan struct{})}
+	return &blockingPlayer{
+		plays:     make(chan string, 8),
+		release:   make(chan struct{}),
+		opts:      make(chan player.Opts, 8),
+		cancelled: make(chan string, 8),
+	}
 }
 
-func (f *blockingPlayer) play(ctx context.Context, target string) (player.Result, error) {
+func (f *blockingPlayer) play(ctx context.Context, target string, opts player.Opts) (player.Result, error) {
 	select {
 	case f.plays <- target:
+		f.opts <- opts
 	case <-ctx.Done():
 		return player.Result{Reason: player.ReasonStopped}, ctx.Err()
 	}
@@ -35,23 +46,26 @@ func (f *blockingPlayer) play(ctx context.Context, target string) (player.Result
 	case <-f.release:
 		return player.Result{Reason: player.ReasonCompleted}, nil
 	case <-ctx.Done():
+		f.cancelled <- target
 		return player.Result{Reason: player.ReasonStopped}, nil
 	}
 }
 
 func (f *blockingPlayer) Play(ctx context.Context, url string, opts player.Opts) (player.Result, error) {
-	return f.play(ctx, url)
+	return f.play(ctx, url, opts)
 }
 
 func (f *blockingPlayer) PlayLocal(ctx context.Context, path string, opts player.Opts) (player.Result, error) {
-	return f.play(ctx, path)
+	return f.play(ctx, path, opts)
 }
 
 func (f *blockingPlayer) Executable() string { return "blockplayer" }
 
 // trackingHistory records the Record and UpdateCheckpoint calls the play funnel
-// must make, with the payloads they carried.
+// must make, with the payloads they carried. Mutex-guarded because both run on
+// the playback goroutine while the test reads the records.
 type trackingHistory struct {
+	mu            sync.Mutex
 	items         []store.HistoryItem
 	recorded      []store.HistoryItem
 	checkpointURL []string
@@ -59,23 +73,63 @@ type trackingHistory struct {
 	checkpointDur []*int64
 }
 
-func (f *trackingHistory) List() ([]store.HistoryItem, error) { return f.items, nil }
+func (f *trackingHistory) List() ([]store.HistoryItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]store.HistoryItem(nil), f.items...), nil
+}
 func (f *trackingHistory) Record(item store.HistoryItem) (store.HistoryItem, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.recorded = append(f.recorded, item)
 	item.ID = int64(len(f.recorded))
 	f.items = append(f.items, item)
 	return item, nil
 }
 func (f *trackingHistory) UpdateCheckpoint(url string, resumePositionMs, durationMs *int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.checkpointURL = append(f.checkpointURL, url)
 	f.checkpointPos = append(f.checkpointPos, resumePositionMs)
 	f.checkpointDur = append(f.checkpointDur, durationMs)
 	return nil
 }
+func (f *trackingHistory) recordedCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.recorded)
+}
+func (f *trackingHistory) checkpointCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.checkpointURL)
+}
+func (f *trackingHistory) lastCheckpoint() (*int64, *int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.checkpointPos) == 0 {
+		return nil, nil
+	}
+	return f.checkpointPos[len(f.checkpointPos)-1], f.checkpointDur[len(f.checkpointDur)-1]
+}
 func (f *trackingHistory) Remove(id int64) error { return nil }
 func (f *trackingHistory) Clear() error          { return nil }
 
 func ptrI64(v int64) *int64 { return &v }
+
+// waitFor polls cond until it is true, failing after a bounded wait. Used for
+// assertions about writes the playback goroutine performs asynchronously.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
 
 // awaitPlay waits for the player to be called and returns the target.
 func awaitPlay(t *testing.T, plays *blockingPlayer) string {
@@ -107,15 +161,15 @@ func TestStartPlayPreparesAndRecordsHistory(t *testing.T) {
 	if m.Playing.Title != "A" || m.Playing.ReturnMode != ModeList {
 		t.Errorf("Playing = %+v, want title A and return mode list", *m.Playing)
 	}
-	if len(hist.recorded) != 1 || hist.recorded[0].URL != "https://youtu.be/a" || hist.recorded[0].Title != "A" {
-		t.Errorf("recorded = %+v, want the play recorded before it starts", hist.recorded)
-	}
 	if cmd == nil {
 		t.Fatal("startPlay returned nil cmd, want a spawned play")
 	}
 	go func() { _ = runCmd(t, cmd) }()
 	if got := awaitPlay(t, plays); got != "https://youtu.be/a" {
 		t.Errorf("player got %q, want the play's URL", got)
+	}
+	if n := hist.recordedCount(); n != 1 {
+		t.Errorf("recorded %d plays, want 1", n)
 	}
 }
 
@@ -133,8 +187,11 @@ func TestStartPlayRecordsLocalFlag(t *testing.T) {
 	if got := awaitPlay(t, plays); got != "/media/clip.mp4" {
 		t.Errorf("player got %q, want the local path", got)
 	}
-	if len(hist.recorded) != 1 || !hist.recorded[0].Local {
-		t.Errorf("recorded = %+v, want the local flag carried", hist.recorded)
+	hist.mu.Lock()
+	recorded := append([]store.HistoryItem(nil), hist.recorded...)
+	hist.mu.Unlock()
+	if len(recorded) != 1 || !recorded[0].Local {
+		t.Errorf("recorded = %+v, want the local flag carried", recorded)
 	}
 }
 
@@ -163,6 +220,14 @@ func TestTakeoverReplacesRunningPlay(t *testing.T) {
 	if second.Playing.Title != "B" {
 		t.Errorf("takeover playing title = %q, want B", second.Playing.Title)
 	}
+	select {
+	case got := <-plays.cancelled:
+		if got != "https://youtu.be/a" {
+			t.Errorf("cancelled play = %q, want the outgoing play", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("takeover did not cancel the outgoing play")
+	}
 	go func() { _ = runCmd(t, cmd2) }()
 	if got := awaitPlay(t, plays); got != "https://youtu.be/b" {
 		t.Errorf("player got %q after takeover, want the new play's URL", got)
@@ -190,8 +255,8 @@ func TestTakeoverRefusesSameURL(t *testing.T) {
 	if second.Status == nil || *second.Status != "Already playing" {
 		t.Errorf("Status = %v, want \"Already playing\"", second.Status)
 	}
-	if len(hist.recorded) != 1 {
-		t.Errorf("recorded = %+v, want only the first play recorded", hist.recorded)
+	if n := hist.recordedCount(); n != 1 {
+		t.Errorf("recorded %d plays, want only the first play recorded", n)
 	}
 }
 
@@ -210,7 +275,7 @@ func TestTakeoverRefusesWhenPending(t *testing.T) {
 	if second.Playing != first.Playing {
 		t.Error("takeover replaced a play whose control is still pending; it should be refused")
 	}
-	if second.Status == nil || *second.Status != "Can't be interrupted" {
+	if second.Status == nil || *second.Status != "Can't be interrupted — press e to queue" {
 		t.Errorf("Status = %v, want the refusal status", second.Status)
 	}
 }
@@ -233,7 +298,7 @@ func TestTakeoverRefusesWhenUncontrollable(t *testing.T) {
 	if second.Playing.Ref != first.Playing.Ref {
 		t.Errorf("ref changed on uncontrollable refusal: %q vs %q", second.Playing.Ref, first.Playing.Ref)
 	}
-	if second.Status == nil || *second.Status != "Can't be interrupted" {
+	if second.Status == nil || *second.Status != "Can't be interrupted — press e to queue" {
 		t.Errorf("Status = %v, want the refusal status", second.Status)
 	}
 }
@@ -418,14 +483,12 @@ func TestStoppedPlayWritesCheckpoint(t *testing.T) {
 	if m.Playing != nil {
 		t.Errorf("Playing after result = %+v, want nil", m.Playing)
 	}
-	if len(hist.checkpointURL) != 1 || hist.checkpointURL[0] != "https://youtu.be/a" {
-		t.Errorf("checkpoint urls = %v, want the played URL", hist.checkpointURL)
+	pos, dur := hist.lastCheckpoint()
+	if pos == nil || *pos != 61000 {
+		t.Errorf("checkpoint position = %v, want 61000", pos)
 	}
-	if hist.checkpointPos[0] == nil || *hist.checkpointPos[0] != 61000 {
-		t.Errorf("checkpoint position = %+v, want 61000", hist.checkpointPos[0])
-	}
-	if hist.checkpointDur[0] == nil || *hist.checkpointDur[0] != 300000 {
-		t.Errorf("checkpoint duration = %+v, want 300000", hist.checkpointDur[0])
+	if dur == nil || *dur != 300000 {
+		t.Errorf("checkpoint duration = %v, want 300000", dur)
 	}
 }
 
@@ -441,14 +504,13 @@ func TestStoppedPlayWithoutPositionKeepsExistingCheckpoint(t *testing.T) {
 	// The saved checkpoint stages the prompt; answer "n" (start over),
 	// which clears the checkpoint and launches from zero.
 	m, _ = m.Update(key("n"))
-	before := len(hist.checkpointURL)
+	before := hist.checkpointCount()
 	// No position ever folds; the play then stops. Writing nil here would
 	// wipe whatever checkpoint exists; a stop with no position must not call
 	// UpdateCheckpoint at all.
 	m, _ = m.Update(playResult{Ref: m.Playing.Ref, Status: PlayStopped})
-	if len(hist.checkpointURL) != before {
-		t.Errorf("UpdateCheckpoint called (%v) with no position; want no checkpoint write",
-			hist.checkpointURL[before:])
+	if got := hist.checkpointCount(); got != before {
+		t.Errorf("UpdateCheckpoint called %d times with no position; want no checkpoint write", got-before)
 	}
 }
 
@@ -469,9 +531,11 @@ func TestCompletedPlayClearsCheckpoint(t *testing.T) {
 	go func() { _ = runCmd(t, cmd) }()
 	awaitPlay(t, plays)
 	m, _ = m.Update(playResult{Ref: m.Playing.Ref, Status: PlayCompleted})
-	if len(hist.checkpointURL) == 0 || hist.checkpointPos[len(hist.checkpointPos)-1] != nil {
-		t.Errorf("completion checkpoint = (%v, %+v), want a cleared position",
-			hist.checkpointURL, hist.checkpointPos)
+	if hist.checkpointCount() == 0 {
+		t.Fatal("completion wrote no checkpoint clear")
+	}
+	if pos, _ := hist.lastCheckpoint(); pos != nil {
+		t.Errorf("completion checkpoint = %v, want a cleared position", pos)
 	}
 }
 
@@ -554,8 +618,9 @@ func TestQueueOriginPlaysSilentlyAndAdvances(t *testing.T) {
 	if qm.Playing == nil || qm.Playing.Title != "Q2" {
 		t.Errorf("Playing = %+v, want the next queued item playing", qm.Playing)
 	}
-	if len(hist.recorded) != 2 {
-		t.Errorf("recorded = %+v, want the first play recorded (the next records on launch)", hist.recorded)
+	waitFor(t, "first play recorded", func() bool { return hist.recordedCount() >= 1 })
+	if n := hist.recordedCount(); n != 1 {
+		t.Errorf("recorded %d plays, want the first play recorded (the next records on launch)", n)
 	}
 }
 
@@ -575,6 +640,12 @@ func TestQueueOriginDrainedStaysInModal(t *testing.T) {
 	qm, _ = qm.Update(playResult{Ref: qm.Playing.Ref, Status: PlayCompleted})
 	if len(qm.Queue) != 0 {
 		t.Errorf("Queue = %+v, want drained", qm.Queue)
+	}
+	if qm.Mode == ModePlaying {
+		t.Error("Mode = ModePlaying after the queue drained; the TUI would be left locked with no playing map")
+	}
+	if qm.Mode != ModeList {
+		t.Errorf("Mode after drain = %v, want ModeList (the mode the queue modal opened over)", qm.Mode)
 	}
 	if qm.Status == nil || *qm.Status != "Queue finished" {
 		t.Errorf("Status = %v, want Queue finished", qm.Status)
@@ -596,14 +667,33 @@ func TestQueueOriginStoppedReturnsToBrowseWithReason(t *testing.T) {
 	awaitPlay(t, plays)
 
 	// A stopped queued item keeps its place and does not advance the queue.
-	// Once the player is up the user is browsing (ModeQueueManage here), so
-	// the result does not move them and reports the reason in the footer.
+	// No position arrived, so the message must not claim progress was saved.
 	qm, _ = qm.Update(playResult{Ref: qm.Playing.Ref, Status: PlayStopped})
 	if len(qm.Queue) != 2 {
 		t.Errorf("Queue = %+v, length %d, want both items kept", qm.Queue, len(qm.Queue))
 	}
-	if qm.Status == nil || *qm.Status != "Playback stopped; progress saved" {
+	if qm.Status == nil || *qm.Status != "Playback stopped" {
 		t.Errorf("Status = %v, want the stopped reason in the footer", qm.Status)
+	}
+}
+
+func TestQueueOriginStoppedWithPositionReportsProgressSaved(t *testing.T) {
+	plays := newBlockingPlayer()
+	defer close(plays.release)
+	q := &fakeQueueStore{items: []store.QueueItem{
+		{ID: 1, Title: "Q1", URL: "https://youtu.be/q1"},
+	}}
+	m := browseModel(t, Deps{Player: plays, Queue: q, History: &trackingHistory{}})
+	qm, _ := openQueue(m)
+
+	qm, cmd := startQueue(qm)
+	go func() { _ = runCmd(t, cmd) }()
+	awaitPlay(t, plays)
+	qm, _ = qm.Update(playProgress{Ref: qm.Playing.Ref, Stage: ProgressPosition, PositionMs: 30000, DurationMs: 300000})
+
+	qm, _ = qm.Update(playResult{Ref: qm.Playing.Ref, Status: PlayStopped})
+	if qm.Status == nil || *qm.Status != "Playback stopped; progress saved" {
+		t.Errorf("Status = %v, want the progress-saved wording when a position was folded", qm.Status)
 	}
 }
 
@@ -649,6 +739,10 @@ func TestResumePromptStagesModeAndYHonoursCheckpoint(t *testing.T) {
 	}
 	go func() { _ = runCmd(t, cmd2) }()
 	awaitPlay(t, plays)
+	opts := <-plays.opts
+	if opts.StartPositionMs == nil || *opts.StartPositionMs != 90000 {
+		t.Errorf("player received StartPositionMs = %v, want 90000", opts.StartPositionMs)
+	}
 }
 
 func TestResumePromptNStartsOver(t *testing.T) {
@@ -675,7 +769,7 @@ func TestResumePromptEscCancelsWithoutRecording(t *testing.T) {
 	m, plays := resumeModel(t)
 	defer close(plays.release)
 	hist := m.Deps.History.(*trackingHistory)
-	before := len(hist.recorded)
+	before := hist.recordedCount()
 
 	m, _ = startPlay(m, playItem{Title: "A", URL: "https://youtu.be/a"})
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
@@ -685,8 +779,9 @@ func TestResumePromptEscCancelsWithoutRecording(t *testing.T) {
 	if m.Mode != ModeList {
 		t.Errorf("Mode after Esc = %v, want the mode the play was started from", m.Mode)
 	}
-	if len(hist.recorded) != before {
-		t.Errorf("recorded = %+v, want no new history play on cancel", hist.recorded)
+	waitFor(t, "no record on cancel", func() bool { return hist.recordedCount() == before })
+	if got := hist.recordedCount(); got != before {
+		t.Errorf("recorded %d plays, want no new history play on cancel", got-before)
 	}
 }
 
@@ -769,21 +864,25 @@ func TestNoCheckpointNoPrompt(t *testing.T) {
 // TestProgressEventsMapToTUIStages: the player progress callback converts
 // backend Events into the TUI's progress messages.
 func TestProgressEventsMapToTUIStages(t *testing.T) {
-	msg, ok := progressMsgFor("r1", player.Event{Kind: player.EventStage, Stage: player.StagePlaying})
+	raw, ok := progressMsgFor("r1", player.Event{Kind: player.EventStage, Stage: player.StagePlaying})
+	msg, _ := raw.(playProgress)
 	if !ok || msg.Stage != ProgressPlaybackStage || msg.StageName != player.StagePlaying || msg.Ref != "r1" {
-		t.Errorf("stage event → %+v, ok=%v", msg, ok)
+		t.Errorf("stage event → %+v, ok=%v", raw, ok)
 	}
-	msg, ok = progressMsgFor("r1", player.Event{Kind: player.EventControl, Control: player.ControlReady})
+	raw, ok = progressMsgFor("r1", player.Event{Kind: player.EventControl, Control: player.ControlReady})
+	msg, _ = raw.(playProgress)
 	if !ok || msg.Stage != ProgressControl || msg.Control != ControlReady {
-		t.Errorf("control event → %+v, ok=%v", msg, ok)
+		t.Errorf("control event → %+v, ok=%v", raw, ok)
 	}
-	msg, ok = progressMsgFor("r1", player.Event{Kind: player.EventCheckpoint, PositionMs: 1000, DurationMs: 5000})
+	raw, ok = progressMsgFor("r1", player.Event{Kind: player.EventCheckpoint, PositionMs: 1000, DurationMs: 5000})
+	msg, _ = raw.(playProgress)
 	if !ok || msg.Stage != ProgressPosition || msg.PositionMs != 1000 || msg.DurationMs != 5000 {
-		t.Errorf("checkpoint event → %+v, ok=%v", msg, ok)
+		t.Errorf("checkpoint event → %+v, ok=%v", raw, ok)
 	}
-	msg, ok = progressMsgFor("r1", player.Event{Kind: player.EventPaused, Paused: true})
+	raw, ok = progressMsgFor("r1", player.Event{Kind: player.EventPaused, Paused: true})
+	msg, _ = raw.(playProgress)
 	if !ok || msg.Stage != ProgressPaused || !msg.Paused {
-		t.Errorf("paused event → %+v, ok=%v", msg, ok)
+		t.Errorf("paused event → %+v, ok=%v", raw, ok)
 	}
 	if _, ok := progressMsgFor("r1", player.Event{Kind: player.EventClearCheckpoint}); ok {
 		t.Error("clear-checkpoint event should not produce a TUI progress message")
@@ -801,17 +900,25 @@ func TestCheckpointEventsWriteHistoryFromTask(t *testing.T) {
 
 	_, cmd := startPlay(m, playItem{Title: "A", URL: "https://youtu.be/a"})
 	runCmd(t, cmd)
-	if len(hist.checkpointURL) != 1 || hist.checkpointURL[0] != "https://youtu.be/a" {
-		t.Errorf("checkpoint urls = %v, want the played URL", hist.checkpointURL)
+	if hist.checkpointCount() != 1 {
+		t.Fatalf("checkpoint writes = %d, want 1", hist.checkpointCount())
 	}
-	if hist.checkpointPos[0] == nil || *hist.checkpointPos[0] != 12000 || *hist.checkpointDur[0] != 300000 {
-		t.Errorf("checkpoint = (%v, %v), want (12000, 300000)", hist.checkpointPos[0], hist.checkpointDur[0])
+	hist.mu.Lock()
+	url := hist.checkpointURL[0]
+	hist.mu.Unlock()
+	if url != "https://youtu.be/a" {
+		t.Errorf("checkpoint url = %q, want the played URL", url)
+	}
+	pos, dur := hist.lastCheckpoint()
+	if pos == nil || *pos != 12000 || dur == nil || *dur != 300000 {
+		t.Errorf("checkpoint = (%v, %v), want (12000, 300000)", pos, dur)
 	}
 }
 
 // progressPlayer emits a fixed list of progress Events then completes.
 type progressPlayer struct {
-	events []player.Event
+	events     []player.Event
+	executable string
 }
 
 func (p *progressPlayer) Play(ctx context.Context, url string, opts player.Opts) (player.Result, error) {
@@ -825,4 +932,430 @@ func (p *progressPlayer) Play(ctx context.Context, url string, opts player.Opts)
 func (p *progressPlayer) PlayLocal(ctx context.Context, path string, opts player.Opts) (player.Result, error) {
 	return p.Play(ctx, path, opts)
 }
-func (p *progressPlayer) Executable() string { return "progressplayer" }
+func (p *progressPlayer) Executable() string {
+	if p.executable != "" {
+		return p.executable
+	}
+	return "progressplayer"
+}
+
+// --- review fix coverage ---------------------------------------------------------------
+
+// returnModeFor must map the h/queue modals to their underlying browse modes
+// rather than restoring the user INTO the modal (playmark return_mode/2).
+func TestReturnModeForMapsModalsToUnderlyingModes(t *testing.T) {
+	base := browseModel(t, Deps{})
+	base.Mode = ModeHistory
+	base.HistoryReturn = ModeVideos
+	if got := returnModeFor(base, OriginBrowse); got != ModeVideos {
+		t.Errorf("history play return mode = %v, want ModeVideos (the mode history opened over)", got)
+	}
+
+	base.Mode = ModeQueueManage
+	base.QueueReturn = ModeExplore
+	if got := returnModeFor(base, OriginBrowse); got != ModeExplore {
+		t.Errorf("queue modal play return mode = %v, want ModeExplore", got)
+	}
+
+	base.Mode = ModeList
+	if got := returnModeFor(base, OriginBrowse); got != ModeList {
+		t.Errorf("list play return mode = %v, want ModeList", got)
+	}
+}
+
+// A play started from the History modal must restore the mode the modal was
+// opened over when it completes while the TUI is still locked.
+func TestHistoryPlayReturnModeRestoresUnderlyingMode(t *testing.T) {
+	plays := &progressPlayer{}
+	m := browseModel(t, Deps{Player: plays, History: &trackingHistory{}})
+	m.Mode = ModeHistory
+	m.HistoryReturn = ModeVideos
+	m.History = []store.HistoryItem{{ID: 1, Title: "A", URL: "https://youtu.be/a"}}
+	m.HistorySelected = 0
+
+	m, cmd := replaySelectedHistory(m)
+	if m.Playing == nil || m.Playing.ReturnMode != ModeVideos {
+		t.Fatalf("Playing = %+v, want return mode ModeVideos", m.Playing)
+	}
+	go func() { _ = runCmd(t, cmd) }()
+	m, _ = m.Update(playResult{Ref: m.Playing.Ref, Status: PlayCompleted})
+	if m.Mode != ModeVideos {
+		t.Errorf("Mode after history play completed = %v, want ModeVideos (not the history modal)", m.Mode)
+	}
+}
+
+// When the queue drains, the TUI must leave ModePlaying and return to the
+// mode the queue modal opened over (playmark's finished_mode/2).
+func TestQueueOriginDrainedRestoresReturnMode(t *testing.T) {
+	plays := newBlockingPlayer()
+	defer close(plays.release)
+	q := &fakeQueueStore{items: []store.QueueItem{
+		{ID: 1, Title: "Q1", URL: "https://youtu.be/q1"},
+	}}
+	m := browseModel(t, Deps{Player: plays, Queue: q, History: &trackingHistory{}})
+	m.Mode = ModeExplore
+	qm, _ := openQueue(m)
+	if qm.QueueReturn != ModeExplore {
+		t.Fatalf("QueueReturn = %v, want ModeExplore", qm.QueueReturn)
+	}
+
+	qm, cmd := startQueue(qm)
+	go func() { _ = runCmd(t, cmd) }()
+	awaitPlay(t, plays)
+
+	qm, _ = qm.Update(playResult{Ref: qm.Playing.Ref, Status: PlayCompleted})
+	if len(qm.Queue) != 0 {
+		t.Fatalf("Queue = %+v, want drained", qm.Queue)
+	}
+	if qm.Mode != ModeExplore {
+		t.Errorf("Mode after drain = %v, want ModeExplore (not ModePlaying)", qm.Mode)
+	}
+	if qm.Playing != nil {
+		t.Errorf("Playing after drain = %+v, want nil", qm.Playing)
+	}
+}
+
+// advanceQueue removes the exact item that was played (by QueueID), not
+// whatever currently sits at the head of the in-memory queue.
+func TestQueueAdvanceRemovesPlayedItemByID(t *testing.T) {
+	plays := newBlockingPlayer()
+	defer close(plays.release)
+	q := &fakeQueueStore{items: []store.QueueItem{
+		{ID: 10, Title: "Q1", URL: "https://youtu.be/q1"},
+		{ID: 20, Title: "Q2", URL: "https://youtu.be/q2"},
+	}}
+	m := browseModel(t, Deps{Player: plays, Queue: q, History: &trackingHistory{}})
+	qm, _ := openQueue(m)
+
+	qm, cmd := startQueue(qm)
+	go func() { _ = runCmd(t, cmd) }()
+	awaitPlay(t, plays)
+	if qm.Playing.QueueID != 10 {
+		t.Fatalf("Playing.QueueID = %d, want 10", qm.Playing.QueueID)
+	}
+	// The queue is reordered while the first item plays: the played item
+	// (ID 10) is no longer at the head.
+	q.items = []store.QueueItem{
+		{ID: 20, Title: "Q2", URL: "https://youtu.be/q2"},
+		{ID: 10, Title: "Q1", URL: "https://youtu.be/q1"},
+	}
+	qm.Queue = append([]store.QueueItem(nil), q.items...)
+
+	qm, _ = qm.Update(playResult{Ref: qm.Playing.Ref, Status: PlayCompleted})
+	if len(qm.Queue) != 1 || qm.Queue[0].ID != 20 {
+		t.Errorf("Queue = %+v, want the played item (ID 10) removed and Q2 kept", qm.Queue)
+	}
+	if qm.Playing == nil || qm.Playing.QueueID != 20 {
+		t.Errorf("Playing = %+v, want the next queue item (ID 20)", qm.Playing)
+	}
+}
+
+// ffplay has no end-reason classification and returns ReasonUnknown on a clean
+// exit; a queue-origin ffplay play must still advance the queue (playmark's
+// playback_actions do_handle_result ffplay clause).
+func TestFfplayQueueOriginUnknownExitAdvancesQueue(t *testing.T) {
+	plays := &progressPlayer{executable: "ffplay"}
+	q := &fakeQueueStore{items: []store.QueueItem{
+		{ID: 1, Title: "Q1", URL: "https://youtu.be/q1"},
+		{ID: 2, Title: "Q2", URL: "https://youtu.be/q2"},
+	}}
+	m := browseModel(t, Deps{Player: plays, Queue: q, History: &trackingHistory{}})
+	qm, _ := openQueue(m)
+
+	qm, cmd := startQueue(qm)
+	go func() { _ = runCmd(t, cmd) }()
+	// Wait for the spawned launch to complete so the model reflects the play.
+	waitFor(t, "play result", func() bool { return qm.Playing != nil })
+	// The queue head completed with an unknown reason (ffplay's clean exit).
+	qm, _ = qm.Update(playResult{Ref: qm.Playing.Ref, Status: PlayUnknown})
+	if len(qm.Queue) != 1 || qm.Queue[0].URL != "https://youtu.be/q2" {
+		t.Errorf("Queue = %+v, want the played head removed and Q2 at the front", qm.Queue)
+	}
+	if qm.Playing == nil || qm.Playing.Title != "Q2" {
+		t.Errorf("Playing = %+v, want Q2 playing next", qm.Playing)
+	}
+}
+
+// A non-ffplay player's PlayUnknown does NOT advance the queue.
+func TestNonFfplayQueueOriginUnknownExitDoesNotAdvance(t *testing.T) {
+	plays := newBlockingPlayer()
+	defer close(plays.release)
+	q := &fakeQueueStore{items: []store.QueueItem{
+		{ID: 1, Title: "Q1", URL: "https://youtu.be/q1"},
+		{ID: 2, Title: "Q2", URL: "https://youtu.be/q2"},
+	}}
+	m := browseModel(t, Deps{Player: plays, Queue: q, History: &trackingHistory{}})
+	qm, _ := openQueue(m)
+
+	qm, cmd := startQueue(qm)
+	go func() { _ = runCmd(t, cmd) }()
+	awaitPlay(t, plays)
+
+	qm, _ = qm.Update(playResult{Ref: qm.Playing.Ref, Status: PlayUnknown})
+	if len(qm.Queue) != 2 {
+		t.Errorf("Queue = %+v, want both items kept for a non-ffplay unknown exit", qm.Queue)
+	}
+}
+
+// The history Record happens inside the spawned playback task, not
+// synchronously in Update.
+func TestHistoryRecordHappensInPlaybackTask(t *testing.T) {
+	hist := &trackingHistory{}
+	plays := newBlockingPlayer()
+	defer close(plays.release)
+	m := browseModel(t, Deps{Player: plays, History: hist})
+
+	m, cmd := startPlay(m, playItem{Title: "A", URL: "https://youtu.be/a"})
+	if n := hist.recordedCount(); n != 0 {
+		t.Fatalf("Record called %d times synchronously in startPlay; want it in the playback goroutine", n)
+	}
+	go func() { _ = runCmd(t, cmd) }()
+	awaitPlay(t, plays)
+	waitFor(t, "history record", func() bool { return hist.recordedCount() == 1 })
+	hist.mu.Lock()
+	rec := hist.recorded[0]
+	hist.mu.Unlock()
+	if rec.URL != "https://youtu.be/a" || rec.Title != "A" {
+		t.Errorf("recorded = %+v, want the played item", rec)
+	}
+}
+
+// A failed history Record is reported as a footer status message through the
+// program sender, never by mutating the Model from the goroutine.
+func TestHistoryRecordFailureReportsStatusMessage(t *testing.T) {
+	hist := &failingHistory{}
+	plays := &progressPlayer{}
+	m := browseModel(t, Deps{Player: plays, History: hist})
+
+	got := make(chan string, 1)
+	setProgramSender(func(msg tea.Msg) {
+		if sm, ok := msg.(playStatusMsg); ok {
+			select {
+			case got <- sm.Text:
+			default:
+			}
+		}
+	})
+	defer setProgramSender(nil)
+
+	_, cmd := startPlay(m, playItem{Title: "A", URL: "https://youtu.be/a"})
+	go func() { _ = runCmd(t, cmd) }()
+	select {
+	case msg := <-got:
+		if !strings.HasPrefix(msg, "Could not record history: ") {
+			t.Errorf("status msg = %q, want the record-failure prefix", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no playStatusMsg delivered")
+	}
+}
+
+// deliverProgress never blocks the playback goroutine even when the program's
+// Send is blocked (finding 7): the queue absorbs messages and a dedicated
+// goroutine drains it.
+func TestDeliverProgressDoesNotBlockWhenSenderBlocks(t *testing.T) {
+	release := make(chan struct{})
+	calls := make(chan struct{}, 100)
+	setProgramSender(func(msg tea.Msg) {
+		<-release
+		calls <- struct{}{}
+	})
+	defer func() {
+		close(release)
+		setProgramSender(nil)
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < progressQueueSize+10; i++ {
+			deliverProgress(playProgress{Ref: "r", Stage: ProgressPosition})
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("deliverProgress blocked on a blocked program sender")
+	}
+}
+
+// seedControl uses a positive allow-list: mpv and vlc are pending until their
+// control socket reports, everything else (ffplay, unknown, nil) is none.
+func TestSeedControlPositiveAllowList(t *testing.T) {
+	cases := []struct {
+		name string
+		p    player.Player
+		want ControlState
+	}{
+		{"mpv", executablesPlayer{"mpv"}, ControlPending},
+		{"vlc", executablesPlayer{"vlc"}, ControlPending},
+		{"ffplay", executablesPlayer{"ffplay"}, ControlNone},
+		{"unknown", executablesPlayer{"mpv-custom"}, ControlNone},
+		{"nil", nil, ControlNone},
+	}
+	for _, tc := range cases {
+		if got := seedControl(tc.p); got != tc.want {
+			t.Errorf("seedControl(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+type executablesPlayer struct{ name string }
+
+func (p executablesPlayer) Play(ctx context.Context, url string, opts player.Opts) (player.Result, error) {
+	return player.Result{}, nil
+}
+func (p executablesPlayer) PlayLocal(ctx context.Context, path string, opts player.Opts) (player.Result, error) {
+	return player.Result{}, nil
+}
+func (p executablesPlayer) Executable() string { return p.name }
+
+// stopPlayer must wait for the play's final checkpoint (written from the
+// progress callback before the player call returns) before returning.
+func TestStopPlayerWaitsForCheckpointWrite(t *testing.T) {
+	oldWait := stopPlayerWait
+	stopPlayerWait = 2 * time.Second
+	defer func() { stopPlayerWait = oldWait }()
+
+	hist := &trackingHistory{}
+	plays := &checkpointOnStopPlayer{entered: make(chan struct{})}
+	m := browseModel(t, Deps{Player: plays, History: hist})
+
+	m, cmd := startPlay(m, playItem{Title: "A", URL: "https://youtu.be/a"})
+	go func() { _ = runCmd(t, cmd) }()
+	select {
+	case <-plays.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("player never entered")
+	}
+	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressControl, Control: ControlReady})
+
+	m, _ = stopPlayer(m)
+	if m.Playing != nil {
+		t.Errorf("Playing = %+v after stopPlayer, want nil", m.Playing)
+	}
+	if hist.checkpointCount() != 1 {
+		t.Fatalf("checkpoint writes by the time stopPlayer returned = %d, want 1", hist.checkpointCount())
+	}
+	pos, dur := hist.lastCheckpoint()
+	if pos == nil || *pos != 42000 || dur == nil || *dur != 300000 {
+		t.Errorf("checkpoint = (%v, %v), want (42000, 300000)", pos, dur)
+	}
+}
+
+// checkpointOnStopPlayer emits a checkpoint event when its ctx is cancelled,
+// then returns ReasonStopped — the shape a real mpv/VLC play has when the
+// socket quit lands.
+type checkpointOnStopPlayer struct {
+	entered chan struct{}
+}
+
+func (p *checkpointOnStopPlayer) Play(ctx context.Context, url string, opts player.Opts) (player.Result, error) {
+	if p.entered != nil {
+		close(p.entered)
+	}
+	<-ctx.Done()
+	if opts.Progress != nil {
+		opts.Progress(player.Event{Kind: player.EventCheckpoint, PositionMs: 42000, DurationMs: 300000})
+	}
+	return player.Result{Reason: player.ReasonStopped}, nil
+}
+func (p *checkpointOnStopPlayer) PlayLocal(ctx context.Context, path string, opts player.Opts) (player.Result, error) {
+	return p.Play(ctx, path, opts)
+}
+func (p *checkpointOnStopPlayer) Executable() string { return "mpv" }
+
+// failingHistory's Record always errors.
+type failingHistory struct{ fakeHistoryStore }
+
+func (f *failingHistory) Record(item store.HistoryItem) (store.HistoryItem, error) {
+	return store.HistoryItem{}, errors.New("disk full")
+}
+
+// q with a player running stops the player (waiting for its checkpoint) and
+// quits, over the playmark @stop_modes allow-list. A q in a text field is not
+// intercepted.
+func TestQWithRunningPlayerStopsAndQuits(t *testing.T) {
+	oldWait := stopPlayerWait
+	stopPlayerWait = 10 * time.Millisecond
+	defer func() { stopPlayerWait = oldWait }()
+
+	plays := newBlockingPlayer()
+	defer close(plays.release)
+	hist := &trackingHistory{}
+	m := browseModel(t, Deps{Player: plays, History: hist})
+
+	m, cmd := startPlay(m, playItem{Title: "A", URL: "https://youtu.be/a"})
+	go func() { _ = runCmd(t, cmd) }()
+	awaitPlay(t, plays)
+	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressControl, Control: ControlReady})
+	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressPlaybackStage, StageName: player.StagePlaying})
+
+	m2, quitCmd := m.Update(key("q"))
+	if m2.Playing != nil {
+		t.Errorf("Playing = %+v after q, want nil", m2.Playing)
+	}
+	if quitCmd == nil {
+		t.Fatal("q with a running player returned nil cmd, want tea.Quit")
+	}
+	if _, ok := quitCmd().(tea.QuitMsg); !ok {
+		t.Errorf("q returned %T, want tea.QuitMsg", quitCmd())
+	}
+	select {
+	case <-plays.cancelled:
+	case <-time.After(2 * time.Second):
+		t.Error("q did not cancel the running play")
+	}
+}
+
+// X in a browse mode with a player running sends stop and stays; without a
+// player it is an ordinary no-op key.
+func TestXKeyStopsPlayerAndStays(t *testing.T) {
+	plays := newBlockingPlayer()
+	defer close(plays.release)
+	m := browseModel(t, Deps{Player: plays, History: &trackingHistory{}})
+
+	m, cmd := startPlay(m, playItem{Title: "A", URL: "https://youtu.be/a"})
+	go func() { _ = runCmd(t, cmd) }()
+	awaitPlay(t, plays)
+	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressControl, Control: ControlReady})
+	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressPlaybackStage, StageName: player.StagePlaying})
+
+	m2, _ := m.Update(key("X"))
+	if m2.Playing == nil {
+		t.Error("X cleared Playing; stopPlaying must leave it for the ordinary result path")
+	}
+	if m2.Status == nil || *m2.Status != "Stopping playback..." {
+		t.Errorf("Status = %v, want the stop acknowledgement", m2.Status)
+	}
+	select {
+	case <-plays.cancelled:
+	case <-time.After(2 * time.Second):
+		t.Error("X did not cancel the running play")
+	}
+}
+
+// q in a text field (ModeSearchInput etc.) with a player running is not
+// intercepted as a stop; the keystroke edits the text.
+func TestQInTextFieldWithRunningPlayerEditsText(t *testing.T) {
+	plays := newBlockingPlayer()
+	defer close(plays.release)
+	m := browseModel(t, Deps{Player: plays, History: &trackingHistory{}})
+
+	m, cmd := startPlay(m, playItem{Title: "A", URL: "https://youtu.be/a"})
+	go func() { _ = runCmd(t, cmd) }()
+	awaitPlay(t, plays)
+	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressControl, Control: ControlReady})
+	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressPlaybackStage, StageName: player.StagePlaying})
+
+	m.Mode = ModeSearchInput
+	m.SearchQuery = ""
+	m.Input = ""
+	m2, _ := m.Update(key("q"))
+	if m2.Playing == nil {
+		t.Error("q in a text field stopped the player; it should only edit the text")
+	}
+	if m2.Input != "q" {
+		t.Errorf("Input = %q, want q typed into the field", m2.Input)
+	}
+}
