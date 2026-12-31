@@ -93,3 +93,19 @@ func TestFailedFetchIsNotCached(t *testing.T) {
 		t.Errorf("Get(author) after success = (%v, %v), want (%q, true)", got, ok, "Channel")
 	}
 }
+
+func TestCacheLenTracksEntries(t *testing.T) {
+	cache := NewCache(10)
+	if got := cache.Len(); got != 0 {
+		t.Errorf("Len(empty) = %d, want 0", got)
+	}
+	cache.Put("title:a", "A")
+	cache.Put("author:a", "AA")
+	if got := cache.Len(); got != 2 {
+		t.Errorf("Len after two puts = %d, want 2", got)
+	}
+	cache.Put("title:a", "A2")
+	if got := cache.Len(); got != 2 {
+		t.Errorf("Len after overwrite = %d, want 2", got)
+	}
+}

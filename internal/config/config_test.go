@@ -135,3 +135,13 @@ func TestLoadInvalidValueKeepsDefaultAndParsesOthers(t *testing.T) {
 		t.Errorf("Subtitles = false, want default true after invalid value")
 	}
 }
+
+func TestDefaultPathPointsAtConfigEnv(t *testing.T) {
+	got := DefaultPath()
+	if filepath.Base(got) != "config.env" {
+		t.Errorf("DefaultPath() base = %q, want config.env", filepath.Base(got))
+	}
+	if dir := filepath.Base(filepath.Dir(got)); dir != "playshell" {
+		t.Errorf("DefaultPath() dir = %q, want playshell", dir)
+	}
+}
