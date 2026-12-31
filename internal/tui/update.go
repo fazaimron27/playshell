@@ -311,12 +311,21 @@ func (m Model) commitLocalResult(msg localResult) (Model, tea.Cmd) {
 	if msg.Ref == "" || msg.Ref != m.LocalRequestRef {
 		return m, nil
 	}
+	pending := m.PendingRefresh
 	if msg.Err != nil {
 		m.LocalRequestRef = ""
+		m.PendingRefresh = nil
 		if m.LoadingReturn != "" && m.LoadingReturn != ModeLoading {
 			m.Mode = m.LoadingReturn
 		} else {
 			m.Mode = ModeList
+		}
+		if pending != nil && pending.Delete {
+			// A delete failure is worded by the operation that failed, not by
+			// the listing: LocalFiles.Delete already names the file and the
+			// reason, so the directory wording below would misattribute it.
+			// The cached rows stay as they were.
+			return setStatus(m, msg.Err.Error())
 		}
 		name := ""
 		if m.LocalRootName != nil {
@@ -330,19 +339,27 @@ func (m Model) commitLocalResult(msg localResult) (Model, tea.Cmd) {
 	m.Selected = 0
 	m.Filter = ""
 	m.Mode = ModeVideos
-	if m.PendingRefresh != nil {
-		// A `r` re-read restores the frame's cursor and filter; an ordinary
-		// open starts fresh.
-		m.Selected = clampIndex(m.PendingRefresh.Cursor, len(msg.Entries))
-		m.Filter = m.PendingRefresh.Filter
+	deletedName := ""
+	if pending != nil {
+		// A `r` re-read or a delete's re-read restores the frame's cursor and
+		// filter; an ordinary open starts fresh.
 		m.PendingRefresh = nil
+		m.Selected = clampIndex(pending.Cursor, len(msg.Entries))
+		m.Filter = pending.Filter
+		if pending.Delete {
+			deletedName = pending.DeleteName
+		}
+	}
+	name := ""
+	if m.LocalRootName != nil {
+		name = *m.LocalRootName
 	}
 	if len(msg.Entries) == 0 {
-		name := ""
-		if m.LocalRootName != nil {
-			name = *m.LocalRootName
+		status := "No media files or folders in " + name
+		if deletedName != "" {
+			status = "Deleted " + deletedName + ". " + status
 		}
-		return setStatus(m, "No media files or folders in "+name)
+		return setStatus(m, status)
 	}
 	dirs, files := 0, 0
 	for _, e := range msg.Entries {
@@ -362,11 +379,11 @@ func (m Model) commitLocalResult(msg localResult) (Model, tea.Cmd) {
 		}
 		parts += countWithNumber(files, "file")
 	}
-	name := ""
-	if m.LocalRootName != nil {
-		name = *m.LocalRootName
+	status := parts + " in " + name
+	if deletedName != "" {
+		status = "Deleted " + deletedName + ". " + status
 	}
-	return setStatus(m, parts+" in "+name)
+	return setStatus(m, status)
 }
 
 // commitPlayResult lives in update_playback.go: it ends a play, writes the

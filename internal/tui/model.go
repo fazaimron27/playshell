@@ -284,9 +284,10 @@ type Model struct {
 	LocalRequestRef string
 	LocalRows       []source.LocalEntry
 
-	// PendingRefresh records the cursor/filter a local `r` re-read restores
-	// after its commit (playmark's local_pending refresh fields). nil for an
-	// ordinary open.
+	// PendingRefresh records the cursor/filter/selected entry a local re-read
+	// restores after its commit, and the delete marker when the re-read follows
+	// a local-file delete (`d` + `y`), mirroring playmark's local_pending. nil
+	// for an ordinary open.
 	PendingRefresh *localRefresh
 
 	// Channel playlist containers: a nested, non-playable browse level whose

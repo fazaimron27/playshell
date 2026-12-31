@@ -130,6 +130,7 @@ func clearLocalBrowser(m Model) Model {
 	m.LocalStack = nil
 	m.LocalRequestRef = ""
 	m.LocalRows = nil
+	m.PendingRefresh = nil
 	return m
 }
 
@@ -473,9 +474,21 @@ func deleteLocalEntry(m Model) (Model, tea.Cmd) {
 	}
 	name := row.Title
 
+	// Reuse the local re-read pending record: the commit half is the ordinary
+	// localResult handler, and Delete tells it to report "Deleted <name>. ..."
+	// and to keep the cached listing on a failure rather than the directory
+	// error wording. The cursor is carried over and clamped by the commit.
+	m.PendingRefresh = &localRefresh{
+		Cursor:     m.Selected,
+		Filter:     m.Filter,
+		Delete:     true,
+		DeleteName: name,
+	}
+
 	ref := newRef()
 	m.LocalRequestRef = ref
 	m.Confirm = nil
+	m.LoadingReturn = ModeVideos
 	m.Mode = ModeLoading
 	m.Status = nil
 
@@ -489,7 +502,7 @@ func deleteLocalEntry(m Model) (Model, tea.Cmd) {
 		}
 		return localResult{Entries: entries}
 	})
-	msg := loadLabel("folder") + " " + name
+	msg := "Deleting " + name + "... (Esc to cancel)"
 	m.Status = &msg
 	return m, tea.Batch(cmd, armStatus(msg))
 }
@@ -764,13 +777,14 @@ func refreshLocalEntries(m Model) (Model, tea.Cmd) {
 	if m.LocalRootName != nil {
 		name = *m.LocalRootName
 	}
-	// The frame's filter and cursor ride on the pending request: the
-	// re-read commit restores them (the ordinary localResult path has no
-	// per-request slot, so the pending state lives in the model).
+	// The frame's filter and cursor ride on the pending request: the re-read
+	// commit restores them (the ordinary localResult path has no per-request
+	// slot, so the pending state lives in the model).
 	m.PendingRefresh = &localRefresh{Cursor: m.Selected, Filter: m.Filter}
 
 	ref := newRef()
 	m.LocalRequestRef = ref
+	m.LoadingReturn = ModeVideos
 	m.Mode = ModeLoading
 
 	msg := loadLabel("folder") + " " + name
@@ -785,11 +799,14 @@ func refreshLocalEntries(m Model) (Model, tea.Cmd) {
 	return m, tea.Batch(cmd, armStatus(msg))
 }
 
-// localRefresh records the cursor/filter a local `r` re-read restores after
-// its commit (playmark's local_pending refresh fields).
+// localRefresh records the cursor/filter a local `r` or delete re-read
+// restores after its commit, and the delete marker when the re-read follows a
+// local-file delete (playmark's local_pending fields).
 type localRefresh struct {
-	Cursor int
-	Filter string
+	Cursor     int
+	Filter     string
+	Delete     bool
+	DeleteName string
 }
 
 // --- filter mode ---------------------------------------------------------------------
@@ -1092,10 +1109,12 @@ func handleFetchCancelKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 		}
 	case ModeLoading:
 		// Invalidate every browse request ref so whichever fetch is in
-		// flight reports into a dropped ref.
+		// flight reports into a dropped ref. The pending local re-read record
+		// goes with it so a late localResult cannot restore a stale frame.
 		m.ChannelRequestRef = ""
 		m.PlaylistRequestRef = ""
 		m.LocalRequestRef = ""
+		m.PendingRefresh = nil
 		m.ChannelPlaylistsRequestRef = ""
 		m.SearchRequestRef = ""
 		m.ExploreRequestRef = ""
