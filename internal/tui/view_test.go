@@ -414,8 +414,14 @@ func TestViewFooter(t *testing.T) {
 		{
 			"queue overlay",
 			Model{Mode: ModeQueueManage},
-			[]string{"d: remove"},
-			nil,
+			[]string{"d: remove", "q: close"},
+			[]string{"q: quit"},
+		},
+		{
+			"history overlay",
+			Model{Mode: ModeHistory},
+			[]string{"q: close"},
+			[]string{"q: quit"},
 		},
 		{
 			"help overlay",

@@ -94,6 +94,19 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	return m, nil
 }
 
+// overlayOpenerMode reports whether S (Search) and E (Explore) may open from
+// this mode: the three browse-list modes only. Mirrors playmark's positive
+// allow-list in tui.ex ([:list, :videos, :channel_playlists]); Search results
+// and Explore are deliberately excluded, so S and E never stack one overlay on
+// the other.
+func overlayOpenerMode(mode Mode) bool {
+	switch mode {
+	case ModeList, ModeVideos, ModeChannelPlaylists:
+		return true
+	}
+	return false
+}
+
 // stopModes is the allow-list of modes whose own handler treats `q` as quit:
 // the one set in which `q` (stop and leave) and `X` (stop and stay) may be
 // intercepted ahead of the per-mode handlers. It is exactly the browse modes,
@@ -150,11 +163,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 				return openHelp(m)
 			}
 		case "S":
-			if !isSearchMode(m.Mode) {
+			if overlayOpenerMode(m.Mode) {
 				return openSearch(m)
 			}
 		case "E":
-			if m.Mode != ModeExplore && m.Mode != ModeExploreLoading {
+			if overlayOpenerMode(m.Mode) {
 				return openExplore(m)
 			}
 		case "Q":

@@ -350,10 +350,21 @@ func TestKeyTabCyclesViews(t *testing.T) {
 	m := browseModel(t, Deps{})
 	want := []BaseView{ViewSubscriptions, ViewPlaylists, ViewLocals, ViewBookmarks}
 	for _, w := range want {
-		m, _ = m.Update(key("\t"))
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
 		if m.View != w {
 			t.Fatalf("Tab: View = %v, want %v", m.View, w)
 		}
+	}
+}
+
+// A rune "\t" is not how Bubble Tea delivers Tab: it always sets Type to
+// tea.KeyTab with no Runes, so the handler must match that type. A test that
+// sends the rune form passes even when the real key does nothing.
+func TestKeyTabRuneIsNotTab(t *testing.T) {
+	m := browseModel(t, Deps{})
+	m, _ = m.Update(key("\t"))
+	if m.View != ViewBookmarks {
+		t.Fatalf("rune tab: View = %v, want ViewBookmarks (unchanged)", m.View)
 	}
 }
 
@@ -371,7 +382,7 @@ func TestKeyTabClearsListingState(t *testing.T) {
 	m.LocalPath = &url
 	m.LocalStack = []LocalSnapshot{{Path: "/old"}}
 
-	m, _ = m.Update(key("\t"))
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
 
 	if m.View != ViewPlaylists {
 		t.Errorf("View = %v, want ViewPlaylists", m.View)

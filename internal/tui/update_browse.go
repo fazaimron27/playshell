@@ -38,8 +38,6 @@ func handleListKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 			return moveJump(m, jumpTop), nil
 		case "G":
 			return moveJump(m, jumpBottom), nil
-		case "\t":
-			return toggleView(m), nil
 		case "/":
 			return openFilter(m)
 		case "a":
@@ -51,6 +49,8 @@ func handleListKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 		case "n":
 			return enqueueSelected(m, true)
 		}
+	case tea.KeyTab:
+		return toggleView(m), nil
 	case tea.KeyDown:
 		return moveBy(m, 1), nil
 	case tea.KeyUp:

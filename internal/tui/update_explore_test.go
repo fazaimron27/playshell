@@ -235,3 +235,41 @@ func TestExploreEscResetsCursor(t *testing.T) {
 		t.Errorf("ExploreSelected after Esc = %d, want 0 (reset for reopen)", m.ExploreSelected)
 	}
 }
+
+func TestExploreAndSearchDoNotOpenOverEachOther(t *testing.T) {
+	// playmark's tui.ex only allows E and S from :list, :videos, and
+	// :channel_playlists. Explore over Search results would otherwise stack
+	// two transient overlays and lose the search page on the way back.
+	m := browseModel(t, smokeDeps())
+	m.Deps.Search = fakeSearchSource{}
+	m.Deps.Explore = fakeExploreSource{}
+	m, _ = m.Update(key("S"))
+	m, _ = m.Update(key("x"))
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m, _ = m.Update(runCmd(t, cmd))
+	if m.Mode != ModeSearchResults {
+		t.Fatalf("setup: mode = %q, want %q", m.Mode, ModeSearchResults)
+	}
+
+	m2, cmd2 := m.Update(key("E"))
+	if m2.Mode != ModeSearchResults {
+		t.Errorf("E in search results: mode = %q, want %q (Explore must not open over Search)", m2.Mode, ModeSearchResults)
+	}
+	if cmd2 != nil {
+		t.Errorf("E in search results returned a cmd; the guard should be a no-op")
+	}
+
+	// Explore results likewise refuse S: the search opener is on the same
+	// browse-only allow-list.
+	e := browseModel(t, smokeDeps())
+	e.Deps.Explore = fakeExploreSource{videos: []source.Video{{ID: "e1", Title: "One", URL: "https://youtu.be/1"}}}
+	e, cmd = e.Update(key("E"))
+	e, _ = e.Update(runCmd(t, cmd))
+	if e.Mode != ModeExplore {
+		t.Fatalf("setup: mode = %q, want %q", e.Mode, ModeExplore)
+	}
+	e2, _ := e.Update(key("S"))
+	if e2.Mode != ModeExplore {
+		t.Errorf("S in explore: mode = %q, want %q (Search must not open over Explore)", e2.Mode, ModeExplore)
+	}
+}

@@ -631,9 +631,9 @@ func footerContent(m Model) (string, lipgloss.Style) {
 	case ModeVideos:
 		return videoFooter(m), hintStyle
 	case ModeQueueManage:
-		return "j/k | [/]: move | d: remove | c: clear | Enter: play | Esc: back | q: quit", hintStyle
+		return "j/k | [/]: move | d: remove | c: clear | Enter: play | Esc: back | q: close", hintStyle
 	case ModeHistory:
-		return "j/k | Enter: replay | e: queue | n: play next | d: remove | c: clear | Esc: back | q: quit", hintStyle
+		return "j/k | Enter: replay | e: queue | n: play next | d: remove | c: clear | Esc: back | q: close", hintStyle
 	case ModeHelp:
 		return "Esc/?: close | q: quit", hintStyle
 	case ModeExplore:
