@@ -30,8 +30,12 @@ import (
 
 // bookmarkSelectedVideo bookmarks the selected row of a video listing through
 // oEmbed. The originating list stays usable; only a status is set while it
-// runs.
+// runs. Local files carry no YouTube URL to look up, so ViewLocals is refused
+// with a status (playmark's handle_videos_key("b", %{view: :locals})).
 func bookmarkSelectedVideo(m Model) (Model, tea.Cmd) {
+	if m.View == ViewLocals {
+		return setStatus(m, "Bookmarking is for YouTube videos only")
+	}
 	row, ok := selectedRow(m)
 	if !ok {
 		return m, nil

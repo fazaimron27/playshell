@@ -112,9 +112,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	// typed into the add field or a filter must edit the text, not open an
 	// overlay and clear the field (playmark's tui.ex guards its openers to the
 	// browse-list modes for the same reason — :input/:filter keys fall through
-	// to the text handler). Already-inside modes dispatch through their own
-	// handlers below.
-	if msg.Type == tea.KeyRunes && m.Mode != ModeInput && m.Mode != ModeFilter && m.Mode != ModeConfirm {
+	// to the text handler). ModeHelp is excluded too, so the help overlay
+	// accepts only q, ?, and Esc (playmark's HelpActions.handle_help_key/2).
+	// Already-inside modes dispatch through their own handlers below.
+	if msg.Type == tea.KeyRunes && m.Mode != ModeInput && m.Mode != ModeFilter && m.Mode != ModeConfirm && m.Mode != ModeHelp {
 		switch string(msg.Runes) {
 		case "?":
 			// ? opens help from the browse modes (playmark's positive

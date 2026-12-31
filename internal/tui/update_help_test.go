@@ -74,6 +74,22 @@ func TestHelpOtherKeysAreNoop(t *testing.T) {
 	}
 }
 
+func TestHelpIgnoresOverlayOpeners(t *testing.T) {
+	// Help accepts only q, ?, and Esc: S/E/Q/H must not leave help to open
+	// another overlay (playmark's HelpActions.handle_help_key/2).
+	for _, k := range []string{"S", "E", "Q", "H"} {
+		m := browseModel(t, smokeDeps())
+		m, _ = m.Update(key("?"))
+		m2, cmd := m.Update(key(k))
+		if m2.Mode != ModeHelp || m2.HelpReturn != ModeList {
+			t.Errorf("%s in help: mode=%v helpReturn=%v, want ModeHelp over ModeList", k, m2.Mode, m2.HelpReturn)
+		}
+		if cmd != nil {
+			t.Errorf("%s in help returned a cmd, want nil", k)
+		}
+	}
+}
+
 func TestQuestionMarkInTextModesEditsTheText(t *testing.T) {
 	// ? in the add field must type a question mark, not open help.
 	m := browseModel(t, smokeDeps())

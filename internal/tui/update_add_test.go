@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/fazaimron27/playshell/internal/source"
 	"github.com/fazaimron27/playshell/internal/store"
 )
 
@@ -250,14 +252,46 @@ func TestBookmarkFromVideoRowNoRowIsNoop(t *testing.T) {
 	}
 }
 
+// forbidMetadata fails the test if the oEmbed seam is reached: a local file
+// has no YouTube URL to look up.
+type forbidMetadata struct{ t *testing.T }
+
+func (f forbidMetadata) Fetch(ctx context.Context, rawURL string) (string, string, error) {
+	f.t.Errorf("Metadata.Fetch(%q) called for a local file", rawURL)
+	return "", "", errors.New("unexpected metadata fetch")
+}
+
 func TestBookmarkSeenFromLocalListingNothing(t *testing.T) {
-	// Local folders have no b binding (no YouTube URL to look up).
-	m := browseModel(t, smokeDeps())
+	// b on a real local file must not fetch metadata or add a bookmark — only
+	// report why, and leave the local listing usable.
+	bm := &recordingBookmarkStore{}
+	deps := smokeDeps()
+	deps.Bookmarks = bm
+	deps.Metadata = forbidMetadata{t: t}
+	m := browseModel(t, deps)
 	m.View = ViewLocals
 	m.Mode = ModeVideos
 	m.LocalPath = strPtr("/media")
-	_, cmd := m.Update(key("b"))
+	m.LocalRows = []source.LocalEntry{
+		{Name: "clip.mp4", Path: "/media/clip.mp4"},
+	}
+
+	m, cmd := m.Update(key("b"))
+	if m.BookmarkRequestRef != "" {
+		t.Errorf("BookmarkRequestRef = %q, want empty", m.BookmarkRequestRef)
+	}
 	if cmd != nil {
-		t.Error("b in a local listing returned a cmd")
+		if _, isTick := cmd().(statusClearMsg); !isTick {
+			t.Errorf("b in a local listing returned %T, want only the status arm", cmd())
+		}
+	}
+	if len(bm.added) != 0 {
+		t.Errorf("bookmark adds = %+v, want none", bm.added)
+	}
+	if m.Status == nil || *m.Status != "Bookmarking is for YouTube videos only" {
+		t.Errorf("Status = %v, want %q", m.Status, "Bookmarking is for YouTube videos only")
+	}
+	if m.Mode != ModeVideos {
+		t.Errorf("Mode = %v, want ModeVideos", m.Mode)
 	}
 }
