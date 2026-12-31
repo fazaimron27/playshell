@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -26,6 +27,16 @@ type Settings struct {
 	OembedTimeoutMs   int
 	OembedConcurrency int
 	SocketTimeout     int
+}
+
+// DefaultPath returns ~/.config/playshell/config.env, the user settings file.
+// A missing file is fine — Load falls back to defaults.
+func DefaultPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = ""
+	}
+	return filepath.Join(home, ".config", "playshell", "config.env")
 }
 
 // DefaultSettings returns the built-in defaults every setting falls back to.

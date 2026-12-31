@@ -41,6 +41,14 @@ func (c *Cache) Get(key string) (any, bool) {
 	return value, ok
 }
 
+// Len returns how many entries the cache currently holds. Used by
+// `playshell debug --mem` to show the title cache's footprint.
+func (c *Cache) Len() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return len(c.entries)
+}
+
 // Put stores value under key. When the cache already holds maxEntries
 // entries, the whole map is dropped first — the crude bound, mirroring
 // playmark's Cache.
