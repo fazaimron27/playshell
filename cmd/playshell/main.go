@@ -12,11 +12,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 
 	"github.com/jmoiron/sqlx"
 
 	"github.com/fazaimron27/playshell/internal/config"
+	"github.com/fazaimron27/playshell/internal/debug"
 	"github.com/fazaimron27/playshell/internal/player"
 	"github.com/fazaimron27/playshell/internal/source"
 	"github.com/fazaimron27/playshell/internal/store"
@@ -40,21 +40,10 @@ func run(args []string, stdout io.Writer) error {
 
 	switch args[0] {
 	case "debug":
-		fmt.Fprintln(stdout, "playshell debug: playback diagnostics stub (implemented in a later phase)")
-		return nil
+		return debug.Run(args[1:], stdout)
 	default:
 		return fmt.Errorf("unknown subcommand %q (usage: playshell [debug])", args[0])
 	}
-}
-
-// defaultConfigPath returns ~/.config/playshell/config.env, the user
-// settings file. A missing file is fine — config.Load falls back to defaults.
-func defaultConfigPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		home = ""
-	}
-	return filepath.Join(home, ".config", "playshell", "config.env")
 }
 
 // runTUI loads the user configuration, verifies the required executables are
@@ -63,7 +52,7 @@ func defaultConfigPath() string {
 // the TUI. Discord Rich Presence is excluded from playshell, so no presence
 // check is made.
 func runTUI(stdout io.Writer) error {
-	settings, err := config.Load(defaultConfigPath())
+	settings, err := config.Load(config.DefaultPath())
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
