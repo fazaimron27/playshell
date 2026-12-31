@@ -98,6 +98,13 @@ func Run(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	return RunWithSettings(settings, args, stdout)
+}
+
+// RunWithSettings runs the debug subcommand with already-loaded settings,
+// writing its report to stdout. It lets a caller that loaded config for the
+// system check reuse it instead of reading the file twice.
+func RunWithSettings(settings config.Settings, args []string, stdout io.Writer) error {
 	return New(settings).Run(args, stdout)
 }
 

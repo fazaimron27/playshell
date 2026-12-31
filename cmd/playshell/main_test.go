@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -12,6 +14,21 @@ func emptyPathEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", t.TempDir())
+}
+
+// stubPathEnv isolates a test from the host while providing executable stubs
+// for the default system-check requirements (yt-dlp and mpv), so the check
+// passes deterministically regardless of what is installed on the host.
+func stubPathEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	for _, name := range []string{"yt-dlp", "mpv"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
 }
 
 // Both entry points run the system check and surface its install hints:
@@ -64,8 +81,11 @@ func TestRunTUIFailsSystemCheckBeforeTUI(t *testing.T) {
 }
 
 // debug with no arguments reaches debug.Run and returns its usage error,
-// proving the subcommand is wired rather than stubbed.
+// proving the subcommand is wired rather than stubbed. The environment is
+// stubbed so the system check passes regardless of what the host has installed.
 func TestRunDebugDispatchesToDebugPackage(t *testing.T) {
+	stubPathEnv(t)
+
 	var out strings.Builder
 	err := run([]string{"debug"}, &out)
 	if err == nil {

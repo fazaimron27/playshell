@@ -60,7 +60,7 @@ func runDebug(args []string, stdout io.Writer) error {
 	if err := systemcheck.Check(settings); err != nil {
 		return err
 	}
-	return debug.Run(args, stdout)
+	return debug.RunWithSettings(settings, args, stdout)
 }
 
 // runTUI loads the user configuration, verifies the required executables are
