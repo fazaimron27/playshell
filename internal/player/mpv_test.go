@@ -118,7 +118,7 @@ func TestMpvPlayArgsResume(t *testing.T) {
 
 func TestMpvPlayDownloadsCaptionsWhenEnabled(t *testing.T) {
 	runner := &countingCaptionRunner{inner: &fakeCaptionRunner{
-		output: `{"subtitles":{"en":[{"ext":"vtt"}]},"language":"en"}`,
+		output: `{"subtitles":{"en":[{"ext":"vtt"}]},"language":"en","chapters":[{"title":"Intro"},{"title":"Body"},{"title":"Outro"}]}`,
 		onCreate: func(args []string) {
 			base := argValue(args, "-o")
 			if base != "" {
@@ -136,6 +136,7 @@ func TestMpvPlayDownloadsCaptionsWhenEnabled(t *testing.T) {
 		},
 	}
 
+	var chapterEvents []int
 	// The facade's resolve fills the config-derived fields; the test mimics
 	// it so the backend sees the same Opts a real play would.
 	got, err := m.Play(context.Background(), "https://youtu.be/x", Opts{
@@ -147,10 +148,16 @@ func TestMpvPlayDownloadsCaptionsWhenEnabled(t *testing.T) {
 			if e.Kind == EventStage {
 				stages = append(stages, e.Stage)
 			}
+			if e.Kind == EventChapters {
+				chapterEvents = append(chapterEvents, e.Chapters)
+			}
 		},
 	})
 	if err != nil {
 		t.Fatalf("Play: %v", err)
+	}
+	if len(chapterEvents) != 1 || chapterEvents[0] != 3 {
+		t.Errorf("chapter events = %v, want one report of 3 from the probe", chapterEvents)
 	}
 	if got.Reason != ReasonUnknown {
 		t.Errorf("Play reason = %q, want %q (end-reason classification lands in Control.finish; a fake launch never reports a position, so unknown is correct)", got.Reason, ReasonUnknown)

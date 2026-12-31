@@ -329,6 +329,8 @@ func progressMsgFor(ref string, e player.Event) (tea.Msg, bool) {
 		return playProgress{Ref: ref, Stage: ProgressPosition, PositionMs: e.PositionMs, DurationMs: e.DurationMs}, true
 	case player.EventPaused:
 		return playProgress{Ref: ref, Stage: ProgressPaused, Paused: e.Paused}, true
+	case player.EventChapters:
+		return playProgress{Ref: ref, Stage: ProgressChapters, Chapters: e.Chapters}, true
 	}
 	return nil, false
 }

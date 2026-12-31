@@ -60,6 +60,9 @@ const (
 	// EventControl carries controllability in Control (ControlReady or
 	// ControlNone). Exactly one arrives per controllable play.
 	EventControl
+	// EventChapters carries the video's chapter count in Chapters, reported
+	// from the same metadata probe that selects a caption track.
+	EventChapters
 )
 
 // Control values for EventControl events: the player can (ready) or cannot
@@ -78,6 +81,7 @@ type Event struct {
 	DurationMs int64  // EventDuration, EventCheckpoint
 	Paused     bool   // EventPaused
 	Control    string // EventControl
+	Chapters   int    // EventChapters
 }
 
 // ProgressFunc reports a playback Event to the UI. The facade defaults it to a

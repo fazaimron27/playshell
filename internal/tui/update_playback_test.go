@@ -1611,3 +1611,27 @@ func TestHistoryRecordedDeliveredThroughProgramSender(t *testing.T) {
 		t.Errorf("History[0] = %+v, want URL A with ID 2", m.History[0])
 	}
 }
+
+// TestProgressChaptersEventMapsAndRenders: the caption probe's chapter count
+// travels as an EventChapters progress event, lands on Playing.Chapters, and
+// renders in the preparation panel.
+func TestProgressChaptersEventMapsAndRenders(t *testing.T) {
+	raw, ok := progressMsgFor("r1", player.Event{Kind: player.EventChapters, Chapters: 12})
+	msg, _ := raw.(playProgress)
+	if !ok || msg.Stage != ProgressChapters || msg.Chapters != 12 || msg.Ref != "r1" {
+		t.Fatalf("chapters event → %+v, ok=%v", raw, ok)
+	}
+
+	m := browseModel(t, Deps{})
+	ref := "play-1"
+	m.Mode = ModePlaying
+	m.Playing = &Playing{Ref: ref, Title: "Long Video", Control: ControlPending}
+	m, _ = m.Update(playProgress{Ref: ref, Stage: ProgressChapters, Chapters: 12})
+	if m.Playing.Chapters == nil || *m.Playing.Chapters != 12 {
+		t.Fatalf("Playing.Chapters = %v, want 12", m.Playing.Chapters)
+	}
+	out := View(m)
+	if !strings.Contains(out, "12 chapters") {
+		t.Errorf("View output missing chapter count:\n%s", out)
+	}
+}

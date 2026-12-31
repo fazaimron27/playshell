@@ -125,6 +125,7 @@ func (v *Vlc) downloadCaptions(ctx context.Context, url string, opts Opts) strin
 		SubtitleFallback:  opts.SubtitleFallback,
 		SubtitleTranslate: opts.SubtitleTranslate,
 	}
+	opts.Progress(Event{Kind: EventChapters, Chapters: Chapters(probe)})
 	track, err := Select(probe, prefs)
 	if err != nil || track.Kind == "" {
 		return ""
