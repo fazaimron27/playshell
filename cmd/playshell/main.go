@@ -37,7 +37,7 @@ func main() {
 // before doing anything else.
 func run(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return runTUI(stdout)
+		return runTUI()
 	}
 
 	switch args[0] {
@@ -68,7 +68,7 @@ func runDebug(args []string, stdout io.Writer) error {
 // Mix.Tasks.Playmark), opens the database, builds the concrete deps, and boots
 // the TUI. Discord Rich Presence is excluded from playshell, so no presence
 // check is made.
-func runTUI(stdout io.Writer) error {
+func runTUI() error {
 	settings, err := config.Load(config.DefaultPath())
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
