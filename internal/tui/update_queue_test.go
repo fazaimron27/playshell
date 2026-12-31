@@ -217,15 +217,15 @@ func TestQueueStoppedPlayReturnsToBrowseWithReason(t *testing.T) {
 	if _, ok := msg.(playResult); !ok {
 		t.Fatalf("play cmd returned %T, want playResult", msg)
 	}
-	// A stopped play reports its reason in the footer and stays in ModePlaying
-	// (the preparation mode) — it does not restore the mode the play was
-	// started from, and does not force an overlay open. Queue auto-advance
-	// belongs to the 6.4 playback funnel.
+	// A stopped queued item reports its reason in the footer and returns to
+	// the browse mode the queue was opened from (QueueReturn) — it does not
+	// force the queue modal open, and it does not advance the queue. The
+	// queue auto-advance lives in the 6.4 playback funnel's commitPlayResult.
 	m3, _ := m2.Update(playResult{Ref: ref, Status: PlayStopped})
-	if m3.Mode != ModePlaying {
-		t.Errorf("Mode after stopped play = %v, want ModePlaying", m3.Mode)
+	if m3.Mode != ModeList {
+		t.Errorf("Mode after stopped play = %v, want ModeList (the mode the queue was opened from)", m3.Mode)
 	}
-	if m3.Status == nil || *m3.Status != "Playback stopped" {
-		t.Errorf("Status = %v, want 'Playback stopped'", m3.Status)
+	if m3.Status == nil || *m3.Status != "Playback stopped; progress saved" {
+		t.Errorf("Status = %v, want 'Playback stopped; progress saved'", m3.Status)
 	}
 }

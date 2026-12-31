@@ -135,6 +135,12 @@ type fakeHistoryStore struct {
 }
 
 func (f fakeHistoryStore) List() ([]store.HistoryItem, error) { return f.items, f.err }
+func (f fakeHistoryStore) Record(item store.HistoryItem) (store.HistoryItem, error) {
+	return item, nil
+}
+func (f fakeHistoryStore) UpdateCheckpoint(url string, resumePositionMs, durationMs *int64) error {
+	return nil
+}
 func (f fakeHistoryStore) Remove(id int64) error {
 	for i, it := range f.items {
 		if it.ID == id {
@@ -155,6 +161,12 @@ type removeTrackingHistory struct {
 }
 
 func (f *removeTrackingHistory) List() ([]store.HistoryItem, error) { return f.items, nil }
+func (f *removeTrackingHistory) Record(item store.HistoryItem) (store.HistoryItem, error) {
+	return item, nil
+}
+func (f *removeTrackingHistory) UpdateCheckpoint(url string, resumePositionMs, durationMs *int64) error {
+	return nil
+}
 func (f *removeTrackingHistory) Remove(id int64) error {
 	f.removed = append(f.removed, id)
 	for i, it := range f.items {
