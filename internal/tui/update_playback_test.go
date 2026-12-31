@@ -1359,3 +1359,255 @@ func TestQInTextFieldWithRunningPlayerEditsText(t *testing.T) {
 		t.Errorf("Input = %q, want q typed into the field", m2.Input)
 	}
 }
+
+// --- fix round 2 coverage ----------------------------------------------------------------
+
+// History.Record runs in the playback goroutine and its persisted row (with
+// the store-assigned ID) is delivered back through Update: the provisional
+// zero-ID in-memory row is replaced, so removing it calls Remove(<real id>)
+// rather than Remove(0).
+func TestHistoryRecordedMessageFillsInRealID(t *testing.T) {
+	hist := &idHistoryStore{items: []store.HistoryItem{
+		{ID: 1, Title: "Old", URL: "https://youtu.be/old"},
+	}}
+	plays := &progressPlayer{}
+	m := browseModel(t, Deps{Player: plays, History: hist})
+
+	m, cmd := startPlay(m, playItem{Title: "A", URL: "https://youtu.be/a"})
+	// The provisional in-memory row exists immediately but has not been persisted yet.
+	if len(m.History) == 0 || m.History[0].URL != "https://youtu.be/a" {
+		t.Fatalf("History after startPlay = %+v, want the provisional played row on top", m.History)
+	}
+	if m.History[0].ID != 0 {
+		t.Errorf("provisional row ID = %d, want 0 before the store returns", m.History[0].ID)
+	}
+
+	msg := runCmd(t, cmd)
+	if rec, ok := msg.(playResult); !ok || rec.Err != nil {
+		t.Fatalf("play cmd returned %T %+v, want a clean playResult", msg, msg)
+	}
+
+	// The persisted row (ID 2, assigned by the store) arrives as its own message.
+	persisted := hist.persisted()
+	if len(persisted) != 1 || persisted[0].ID != 2 {
+		t.Fatalf("store persisted %+v, want one row with ID 2", persisted)
+	}
+	m, _ = m.Update(historyRecordedMsg{URL: "https://youtu.be/a", Item: persisted[0]})
+	if len(m.History) != 2 || m.History[0].URL != "https://youtu.be/a" || m.History[0].ID != 2 {
+		t.Fatalf("History after historyRecordedMsg = %+v, want the played row on top with ID 2", m.History)
+	}
+
+	// Open the history modal and remove the top row: Remove must be called
+	// with the real ID, never 0.
+	h, _ := openHistory(m)
+	h.HistorySelected = 0
+	h, _ = h.Update(key("d"))
+	h, _ = h.Update(key("y"))
+	if len(hist.removed) != 1 || hist.removed[0] != 2 {
+		t.Errorf("removed ids = %v, want [2] (the persisted ID, not 0)", hist.removed)
+	}
+}
+
+// idHistoryStore assigns real auto-increment IDs on Record and records
+// Remove calls, mirroring the concrete HistoryStore's upsert.
+type idHistoryStore struct {
+	items    []store.HistoryItem
+	nextID   int64
+	recorded []store.HistoryItem
+	removed  []int64
+}
+
+func (f *idHistoryStore) List() ([]store.HistoryItem, error) {
+	return append([]store.HistoryItem(nil), f.items...), nil
+}
+func (f *idHistoryStore) Record(item store.HistoryItem) (store.HistoryItem, error) {
+	maxID := f.nextID
+	for _, it := range f.items {
+		if it.ID > maxID {
+			maxID = it.ID
+		}
+	}
+	f.nextID = maxID + 1
+	item.ID = f.nextID
+	for i := range f.items {
+		if f.items[i].URL == item.URL {
+			item.ResumePositionMs = f.items[i].ResumePositionMs
+			item.DurationMs = f.items[i].DurationMs
+			f.items[i] = item
+			f.recorded = append(f.recorded, item)
+			return item, nil
+		}
+	}
+	f.items = append([]store.HistoryItem{item}, f.items...)
+	f.recorded = append(f.recorded, item)
+	return item, nil
+}
+func (f *idHistoryStore) UpdateCheckpoint(url string, resumePositionMs, durationMs *int64) error {
+	return nil
+}
+func (f *idHistoryStore) Remove(id int64) error {
+	f.removed = append(f.removed, id)
+	for i, it := range f.items {
+		if it.ID == id {
+			f.items = append(f.items[:i], f.items[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+func (f *idHistoryStore) Clear() error { f.items = nil; return nil }
+func (f *idHistoryStore) persisted() []store.HistoryItem {
+	return append([]store.HistoryItem(nil), f.recorded...)
+}
+
+// q with a running play from inside the history modal stops the player and
+// quits (ModeHistory is in the stop-mode allow-list). The modal return mode
+// (HistoryReturn) is preserved in the model, though the program is quitting.
+func TestQFromHistoryModalWithRunningPlayerStopsAndQuits(t *testing.T) {
+	oldWait := stopPlayerWait
+	stopPlayerWait = 10 * time.Millisecond
+	defer func() { stopPlayerWait = oldWait }()
+
+	plays := newBlockingPlayer()
+	defer close(plays.release)
+	m := browseModel(t, Deps{Player: plays, History: &trackingHistory{}})
+
+	m, cmd := startPlay(m, playItem{Title: "A", URL: "https://youtu.be/a"})
+	go func() { _ = runCmd(t, cmd) }()
+	awaitPlay(t, plays)
+	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressControl, Control: ControlReady})
+	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressPlaybackStage, StageName: player.StagePlaying})
+	m.Mode = ModeVideos
+	hm, _ := openHistory(m)
+	if hm.Mode != ModeHistory || hm.HistoryReturn != ModeVideos {
+		t.Fatalf("history modal: mode=%v return=%v", hm.Mode, hm.HistoryReturn)
+	}
+
+	after, quitCmd := hm.Update(key("q"))
+	if after.Playing != nil {
+		t.Errorf("Playing = %+v after q, want nil (stopPlayer cleared it)", after.Playing)
+	}
+	if after.HistoryReturn != ModeVideos {
+		t.Errorf("HistoryReturn = %v after q, want ModeVideos preserved", after.HistoryReturn)
+	}
+	if quitCmd == nil {
+		t.Fatal("q from history modal with a running player returned nil cmd, want tea.Quit")
+	}
+	if _, ok := quitCmd().(tea.QuitMsg); !ok {
+		t.Errorf("q returned %T, want tea.QuitMsg", quitCmd())
+	}
+	select {
+	case <-plays.cancelled:
+	case <-time.After(2 * time.Second):
+		t.Error("q did not cancel the running play")
+	}
+}
+
+// q with a running play from inside the queue modal behaves the same way.
+func TestQFromQueueModalWithRunningPlayerStopsAndQuits(t *testing.T) {
+	oldWait := stopPlayerWait
+	stopPlayerWait = 10 * time.Millisecond
+	defer func() { stopPlayerWait = oldWait }()
+
+	plays := newBlockingPlayer()
+	defer close(plays.release)
+	m := browseModel(t, Deps{Player: plays, History: &trackingHistory{}})
+
+	m, cmd := startPlay(m, playItem{Title: "A", URL: "https://youtu.be/a"})
+	go func() { _ = runCmd(t, cmd) }()
+	awaitPlay(t, plays)
+	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressControl, Control: ControlReady})
+	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressPlaybackStage, StageName: player.StagePlaying})
+	qm, _ := openQueue(m)
+
+	after, quitCmd := qm.Update(key("q"))
+	if after.Playing != nil {
+		t.Errorf("Playing = %+v after q, want nil", after.Playing)
+	}
+	if quitCmd == nil {
+		t.Fatal("q from queue modal with a running player returned nil cmd, want tea.Quit")
+	}
+	if _, ok := quitCmd().(tea.QuitMsg); !ok {
+		t.Errorf("q returned %T, want tea.QuitMsg", quitCmd())
+	}
+	select {
+	case <-plays.cancelled:
+	case <-time.After(2 * time.Second):
+		t.Error("q did not cancel the running play")
+	}
+}
+
+// Esc during preparation of a play started from the history modal restores
+// HistoryReturn, not ModeHistory (the resolved ReturnMode is what
+// handlePlayingKey uses).
+func TestEscDuringPreparationFromHistoryRestoresHistoryReturn(t *testing.T) {
+	plays := newBlockingPlayer()
+	defer close(plays.release)
+	m := browseModel(t, Deps{Player: plays, History: &trackingHistory{}})
+	m.Mode = ModeVideos
+	m.HistoryReturn = ModeVideos
+	m.Mode = ModeHistory
+	m.History = []store.HistoryItem{{ID: 1, Title: "A", URL: "https://youtu.be/a"}}
+	m.HistorySelected = 0
+
+	m, cmd := replaySelectedHistory(m)
+	if m.Mode != ModePlaying || m.Playing == nil {
+		t.Fatalf("after replay: mode=%v playing=%+v, want ModePlaying", m.Mode, m.Playing)
+	}
+	if m.Playing.ReturnMode != ModeVideos {
+		t.Fatalf("Playing.ReturnMode = %v, want ModeVideos", m.Playing.ReturnMode)
+	}
+	go func() { _ = runCmd(t, cmd) }()
+	awaitPlay(t, plays)
+
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.Mode != ModeVideos {
+		t.Errorf("Mode after Esc = %v, want ModeVideos (HistoryReturn), not ModeHistory", m.Mode)
+	}
+}
+
+// returnModeFor with OriginQueue and an empty QueueReturn falls back to the
+// current mode rather than discarding it.
+func TestReturnModeForQueueOriginWithoutQueueReturnFallsBackToCurrentMode(t *testing.T) {
+	m := browseModel(t, Deps{})
+	m.Mode = ModeVideos
+	m.QueueReturn = ""
+	if got := returnModeFor(m, OriginQueue); got != ModeVideos {
+		t.Errorf("returnModeFor(OriginQueue, empty QueueReturn) = %v, want ModeVideos", got)
+	}
+}
+
+// The persisted history row is delivered through the program sender (the
+// same path Run installs) and folded by Update: end-to-end, a play whose
+// store assigns ID 2 leaves the in-memory row with ID 2.
+func TestHistoryRecordedDeliveredThroughProgramSender(t *testing.T) {
+	hist := &idHistoryStore{items: []store.HistoryItem{
+		{ID: 1, Title: "Old", URL: "https://youtu.be/old"},
+	}}
+	plays := &progressPlayer{}
+	m := browseModel(t, Deps{Player: plays, History: hist})
+
+	delivered := make(chan tea.Msg, 16)
+	setProgramSender(func(msg tea.Msg) { delivered <- msg })
+	defer setProgramSender(nil)
+
+	m, cmd := startPlay(m, playItem{Title: "A", URL: "https://youtu.be/a"})
+	go func() { _ = runCmd(t, cmd) }()
+
+	var recorded tea.Msg
+	deadline := time.After(2 * time.Second)
+	for recorded == nil {
+		select {
+		case msg := <-delivered:
+			if _, ok := msg.(historyRecordedMsg); ok {
+				recorded = msg
+			}
+		case <-deadline:
+			t.Fatal("historyRecordedMsg was never delivered")
+		}
+	}
+	m, _ = m.Update(recorded)
+	if m.History[0].URL != "https://youtu.be/a" || m.History[0].ID != 2 {
+		t.Errorf("History[0] = %+v, want URL A with ID 2", m.History[0])
+	}
+}

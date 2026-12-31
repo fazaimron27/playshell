@@ -97,6 +97,10 @@ func setProgramSender(fn func(tea.Msg)) {
 	defer programSenderMu.Unlock()
 	programSender = fn
 	if progressQueue != nil {
+		// Closing the old queue ends its draining goroutine after it flushes
+		// whatever is buffered; the delivery goroutine below finishes its
+		// current fn call before exiting, so an old sender is never invoked
+		// concurrently with a new one from the same goroutine.
 		close(progressQueue)
 		progressQueue = nil
 	}
@@ -263,15 +267,20 @@ func launchPlay(m Model, item playItem, origin PlayOrigin, returnMode Mode, star
 		// non-blocking task model says Update never blocks on I/O. It happens
 		// after any resume choice (this function is only reached post-choice)
 		// and immediately before the player call starts; a failed write is
-		// reported to the UI but never fails the play.
+		// reported to the UI but never fails the play. The persisted row
+		// (with its real store-assigned ID) is delivered back to Update so
+		// the in-memory history row never keeps a fabricated zero ID.
 		if history != nil {
-			if _, err := history.Record(store.HistoryItem{
+			recorded, err := history.Record(store.HistoryItem{
 				Title:  item.Title,
 				URL:    item.URL,
 				Author: item.Author,
 				Local:  item.Local,
-			}); err != nil {
+			})
+			if err != nil {
 				deliverProgress(playStatusMsg{Text: "Could not record history: " + err.Error()})
+			} else {
+				deliverProgress(historyRecordedMsg{URL: item.URL, Item: recorded})
 			}
 		}
 		res, err := callPlayer(m.Deps.Player, item, ctx, player.Opts{
@@ -331,6 +340,36 @@ type playStatusMsg struct {
 	Text string
 }
 
+// historyRecordedMsg carries the row History.Record persisted back to Update.
+// The play funnel prepends a provisional in-memory row the moment playback
+// starts; this fills in the store-assigned ID (and any checkpoint the upsert
+// preserved) so history actions like remove resolve the real row, not ID 0.
+type historyRecordedMsg struct {
+	URL  string
+	Item store.HistoryItem
+}
+
+// rememberRecorded replaces the provisional in-memory history row for URL
+// with the persisted one, keeping its position in the list (the played row
+// stays at the top) and folding in any checkpoint the store says it has.
+func rememberRecorded(m Model, msg historyRecordedMsg) Model {
+	for i := range m.History {
+		if m.History[i].URL == msg.URL {
+			if msg.Item.PlayedAt.IsZero() {
+				// A test/stub store may echo the input row without stamping
+				// PlayedAt; keep the provisional timestamp then.
+				msg.Item.PlayedAt = m.History[i].PlayedAt
+			}
+			m.History[i] = msg.Item
+			return m
+		}
+	}
+	// No provisional row (e.g. the list was reloaded meanwhile): prepend the
+	// persisted row so the history modal still shows the play.
+	m.History = append([]store.HistoryItem{msg.Item}, m.History...)
+	return m
+}
+
 // deliverProgress hands a message from a playback goroutine to the program
 // without blocking the goroutine. Outside Run (unit tests) the messages drop,
 // and tests deliver progress through Update directly.
@@ -344,21 +383,35 @@ func deliverProgress(msg tea.Msg) {
 	case progressQueue <- msg:
 	default:
 		// The queue is full: the Update loop is busy. Progress is
-		// best-effort; the next report carries the current state.
+		// best-effort and may be dropped (the next report carries the
+		// current state), but a status or history-record notice must not
+		// be: make room by dropping the oldest queued message for those.
+		if _, isProgress := msg.(playProgress); !isProgress {
+			select {
+			case <-progressQueue:
+			default:
+			}
+			select {
+			case progressQueue <- msg:
+			default:
+			}
+		}
 	}
 }
 
 // returnModeFor resolves the mode an ended play restores the user to
 // (playmark's return_mode/2): a queue-origin play returns to the queue's saved
-// mode, a history play returns to what the history modal was opened over, the
-// queue modal returns to what it was opened over, and anything else returns to
-// the current mode. A play that ends on its own does not move the user.
+// mode (QueueReturn, falling back to the current mode when the modal was
+// opened without one), a history play returns to what the history modal was
+// opened over, the queue modal returns to what it was opened over, and
+// anything else returns to the current mode. A play that ends on its own does
+// not move the user.
 func returnModeFor(m Model, origin PlayOrigin) Mode {
 	if origin == OriginQueue {
 		if m.QueueReturn != "" {
 			return m.QueueReturn
 		}
-		return ModeList
+		return modeOrList(m.Mode)
 	}
 	switch m.Mode {
 	case ModeHistory:
