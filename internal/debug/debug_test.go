@@ -405,12 +405,16 @@ func TestProbeURLSegmentFailuresDrivePartialVerdict(t *testing.T) {
 }
 
 // A server that ignores Range and streams the whole media file must not make
-// the probe read the whole body: a ranged probe only needs the status.
+// the probe read the whole body into memory: a ranged probe only needs the
+// status, and the playlist sniff reads only its 512-byte prefix. The handler
+// may be invoked more than once (ranged probe, then sniff), so the done
+// channel is closed safely once.
 func TestProbeURLRangedRequestIsBounded(t *testing.T) {
 	var written atomic.Int64
 	handlerDone := make(chan struct{})
+	var doneOnce sync.Once
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer close(handlerDone)
+		defer doneOnce.Do(func() { close(handlerDone) })
 		w.WriteHeader(http.StatusOK)
 		chunk := make([]byte, 4096)
 		for i := 0; i < 1024; i++ { // 4 MB
@@ -426,6 +430,10 @@ func TestProbeURLRangedRequestIsBounded(t *testing.T) {
 	var out strings.Builder
 	d := testDeps(&fakeRunner{}, srv.Client())
 
+	// probeURL itself reads at most a small prefix of the body (probeReadLimit
+	// for the ranged probe, a sniff chunk for the playlist check); the server
+	// may push more into the socket before it notices the client closed, so
+	// what is asserted is what the probe returned and that it returned at all.
 	probe := d.probeURL(context.Background(), srv.URL+"/video.mp4", &out)
 	if probe.Status != 200 {
 		t.Errorf("probe.Status = %d, want 200", probe.Status)
@@ -435,7 +443,7 @@ func TestProbeURLRangedRequestIsBounded(t *testing.T) {
 	}
 	<-handlerDone
 	if got := written.Load(); got >= 4<<20 {
-		t.Errorf("server wrote %d bytes; the ranged probe should stop reading early", got)
+		t.Errorf("server wrote %d bytes; the probe should stop reading early", got)
 	}
 }
 
@@ -449,7 +457,13 @@ func TestProbeURLNonPlaylistBodyNotReadWhole(t *testing.T) {
 			w.WriteHeader(http.StatusPartialContent)
 			return
 		}
-		defer close(handlerDone)
+		defer func() {
+			select {
+			case <-handlerDone:
+			default:
+				close(handlerDone)
+			}
+		}()
 		w.WriteHeader(http.StatusOK)
 		chunk := make([]byte, 4096)
 		for i := 0; i < 1024; i++ {
@@ -667,6 +681,34 @@ func TestProbeModeYtDlpErrorShowsFirstErrorLine(t *testing.T) {
 	}
 	if strings.Contains(text, "ERROR: second line") {
 		t.Errorf("output should show only the first ERROR line:\n%s", text)
+	}
+	// The first ERROR line comes from the raw yt-dlp output, not from the
+	// runner's already-formatted error string: the exit prefix appears once.
+	if strings.Contains(text, "yt-dlp failed (exit 1): yt-dlp failed (exit 1):") {
+		t.Errorf("output duplicated the yt-dlp exit prefix:\n%s", text)
+	}
+	if strings.Count(text, "yt-dlp failed (exit 1):") != len(probeClients) {
+		t.Errorf("each failing client should print the exit prefix once:\n%s", text)
+	}
+}
+
+// When the raw output carries no ERROR line, the detail falls back to the
+// runner's error string's first ERROR line.
+func TestProbeModeYtDlpErrorFallsBackToErrorString(t *testing.T) {
+	runner := &fakeRunner{run: func(args []string) (string, error) {
+		return "", errors.New("yt-dlp failed (exit 1): ERROR: from error string")
+	}}
+	var out strings.Builder
+	d := testDeps(runner, http.DefaultClient)
+	if err := d.Run([]string{testVideoURL}, &out); err != nil {
+		t.Fatalf("Run(probe) error: %v", err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "yt-dlp failed (exit 1): ERROR: from error string") {
+		t.Errorf("output missing the fallback ERROR line:\n%s", text)
+	}
+	if strings.Contains(text, "yt-dlp failed (exit 1): yt-dlp failed (exit 1):") {
+		t.Errorf("output duplicated the yt-dlp exit prefix:\n%s", text)
 	}
 }
 

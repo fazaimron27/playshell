@@ -251,7 +251,9 @@ func (d *Debug) testClient(ctx context.Context, client, url string, w io.Writer)
 			return "yt-dlp failed"
 		}
 		detail := "see output"
-		if first := firstErrorLine(err.Error()); first != "" {
+		if first := firstErrorLine(out); first != "" {
+			detail = first
+		} else if first := firstErrorLine(stripRunnerPrefix(err.Error())); first != "" {
 			detail = first
 		}
 		fmt.Fprintf(w, "  yt-dlp failed (exit %s): %s\n\n", code, detail)
@@ -547,6 +549,16 @@ func exitCode(err error) string {
 		return m[1]
 	}
 	return ""
+}
+
+// stripRunnerPrefix removes the "yt-dlp failed (exit N): " prefix source.
+// ExecRunner puts in front of yt-dlp's output, so a fallback detail taken
+// from err.Error() is not printed with the exit prefix twice.
+func stripRunnerPrefix(msg string) string {
+	if i := strings.Index(msg, "): "); strings.HasPrefix(msg, "yt-dlp failed (exit ") && i > 0 {
+		return msg[i+3:]
+	}
+	return msg
 }
 
 // firstErrorLine returns the first line of output containing "ERROR",
