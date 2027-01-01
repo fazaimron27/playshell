@@ -23,7 +23,7 @@ func TestExploreReturnsLimitedParsedVideos(t *testing.T) {
 	settings := config.DefaultSettings()
 	settings.ExploreLimit = 4
 	settings.SocketTimeout = 11
-	store := NewExploreStore(runner, settings)
+	store := NewExploreStore(runner, failingMetadata{}, nil, settings)
 
 	videos, err := store.Explore(context.Background())
 	if err != nil {
@@ -77,7 +77,7 @@ func TestExploreShortLineDefaultsMissingFields(t *testing.T) {
 	// An explore line without duration/views still parses, defaulting them to nil.
 	output := "Youtube" + fieldSep + "abc123def49" + fieldSep + "Short explore row" + fieldSep + "is_upcoming" +
 		fieldSep + "NA" + fieldSep + "NA" + fieldSep + "https://www.youtube.com/watch?v=abc123def49"
-	store := NewExploreStore(&fakeRunner{output: output}, config.DefaultSettings())
+	store := NewExploreStore(&fakeRunner{output: output}, failingMetadata{}, nil, config.DefaultSettings())
 
 	videos, err := store.Explore(context.Background())
 	if err != nil {
@@ -103,7 +103,7 @@ func TestExploreDropsInvalidVideoRows(t *testing.T) {
 		"Youtube" + fieldSep + "abc123def50" + fieldSep + "NA" + fieldSep + "not_live" + fieldSep + "NA" + fieldSep + "NA" + fieldSep + "https://www.youtube.com/watch?v=abc123def50",
 		"Youtube" + fieldSep + "abc123def51" + fieldSep + "Good row" + fieldSep + "not_live" + fieldSep + "60" + fieldSep + "3" + fieldSep + "https://www.youtube.com/watch?v=abc123def51",
 	}, "\n")
-	store := NewExploreStore(&fakeRunner{output: output}, config.DefaultSettings())
+	store := NewExploreStore(&fakeRunner{output: output}, failingMetadata{}, nil, config.DefaultSettings())
 
 	videos, err := store.Explore(context.Background())
 	if err != nil {
@@ -116,7 +116,7 @@ func TestExploreDropsInvalidVideoRows(t *testing.T) {
 
 func TestExplorePropagatesRunnerError(t *testing.T) {
 	wantErr := errors.New("yt-dlp failed (exit 1): network down")
-	store := NewExploreStore(&fakeRunner{err: wantErr}, config.DefaultSettings())
+	store := NewExploreStore(&fakeRunner{err: wantErr}, failingMetadata{}, nil, config.DefaultSettings())
 
 	videos, err := store.Explore(context.Background())
 	if !errors.Is(err, wantErr) {
@@ -128,7 +128,7 @@ func TestExplorePropagatesRunnerError(t *testing.T) {
 }
 
 func TestNewExploreStoreAppliesDefaults(t *testing.T) {
-	store := NewExploreStore(nil, config.Settings{})
+	store := NewExploreStore(nil, nil, nil, config.Settings{})
 	defaults := config.DefaultSettings()
 	if store.limit != defaults.ExploreLimit {
 		t.Errorf("limit = %d, want the configured default %d", store.limit, defaults.ExploreLimit)
@@ -138,5 +138,51 @@ func TestNewExploreStoreAppliesDefaults(t *testing.T) {
 	}
 	if _, ok := store.runner.(ExecRunner); !ok {
 		t.Errorf("runner = %T, want the default ExecRunner", store.runner)
+	}
+}
+
+func TestExploreEnrichesTitlesAndAuthors(t *testing.T) {
+	output := "Youtube" + fieldSep + "abc123def45" + fieldSep + "Flat explore" + fieldSep + "not_live" +
+		fieldSep + "600" + fieldSep + "4200" + fieldSep + "https://www.youtube.com/watch?v=abc123def45"
+	metadata := newStubMetadata()
+	metadata.titles["https://www.youtube.com/watch?v=abc123def45"] = "Original explore"
+	cache := NewCache(DefaultMaxEntries)
+	store := NewExploreStore(&fakeRunner{output: output}, metadata, cache, config.DefaultSettings())
+
+	videos, err := store.Explore(context.Background())
+	if err != nil {
+		t.Fatalf("Explore: %v", err)
+	}
+	if len(videos) != 1 {
+		t.Fatalf("Explore returned %d videos, want 1", len(videos))
+	}
+	v := videos[0]
+	if v.Title != "Original explore" || v.Author == nil || *v.Author != "Some Channel" {
+		t.Errorf("video = %+v, want oEmbed title and author", v)
+	}
+	if v.Duration == nil || *v.Duration != 600 || v.Views == nil || *v.Views != 4200 {
+		t.Errorf("video lost duration/views: %+v", v)
+	}
+	if _, err := store.Explore(context.Background()); err != nil {
+		t.Fatalf("Explore (second): %v", err)
+	}
+	if n := metadata.callCount("https://www.youtube.com/watch?v=abc123def45"); n != 1 {
+		t.Errorf("oEmbed calls = %d, want 1 (second call cached)", n)
+	}
+}
+
+func TestExploreKeepsFlatTitleWhenLookupFails(t *testing.T) {
+	output := "Youtube" + fieldSep + "abc123def46" + fieldSep + "Flat two" + fieldSep + "not_live" +
+		fieldSep + "NA" + fieldSep + "NA" + fieldSep + "https://www.youtube.com/watch?v=abc123def46"
+	metadata := newStubMetadata()
+	metadata.fail["https://www.youtube.com/watch?v=abc123def46"] = errors.New("oEmbed down")
+	store := NewExploreStore(&fakeRunner{output: output}, metadata, NewCache(DefaultMaxEntries), config.DefaultSettings())
+
+	videos, err := store.Explore(context.Background())
+	if err != nil {
+		t.Fatalf("Explore: %v", err)
+	}
+	if len(videos) != 1 || videos[0].Title != "Flat two" || videos[0].Author != nil {
+		t.Errorf("videos = %+v, want flat title and nil author", videos)
 	}
 }

@@ -21,19 +21,31 @@ type SearchStore interface {
 // YtDlpSearchStore is the SearchStore backed by shelling out to yt-dlp.
 type YtDlpSearchStore struct {
 	runner        Runner
+	metadata      MetadataStore
+	cache         *Cache
+	enricher      *enricher
 	limit         int
 	socketTimeout int
 }
 
 var _ SearchStore = (*YtDlpSearchStore)(nil)
 
-// NewSearchStore builds a search source. runner nil falls back to ExecRunner;
-// non-positive SearchLimit/SocketTimeout values in s fall back to the built-in
-// defaults (20 results, 30 seconds), mirroring playmark's read-site defaults.
-func NewSearchStore(runner Runner, s config.Settings) *YtDlpSearchStore {
+// NewSearchStore builds a search source. runner nil falls back to ExecRunner,
+// metadata nil to an OEmbed store built from s (so the configured
+// oembed_timeout_ms is honored), and cache nil to a fresh default-sized Cache.
+// Non-positive SearchLimit/SocketTimeout/OembedConcurrency values in s fall
+// back to the built-in defaults (20 results, 30 seconds, concurrency 10),
+// mirroring playmark's read-site defaults.
+func NewSearchStore(runner Runner, metadata MetadataStore, cache *Cache, s config.Settings) *YtDlpSearchStore {
 	defaults := config.DefaultSettings()
 	if runner == nil {
 		runner = ExecRunner{}
+	}
+	if metadata == nil {
+		metadata = NewOEmbed(nil, s)
+	}
+	if cache == nil {
+		cache = NewCache(DefaultMaxEntries)
 	}
 	if s.SearchLimit <= 0 {
 		s.SearchLimit = defaults.SearchLimit
@@ -43,6 +55,9 @@ func NewSearchStore(runner Runner, s config.Settings) *YtDlpSearchStore {
 	}
 	return &YtDlpSearchStore{
 		runner:        runner,
+		metadata:      metadata,
+		cache:         cache,
+		enricher:      newEnricher(metadata, cache, s),
 		limit:         s.SearchLimit,
 		socketTimeout: s.SocketTimeout,
 	}
@@ -71,5 +86,5 @@ func (s *YtDlpSearchStore) Search(ctx context.Context, query string) ([]Video, e
 	if err != nil {
 		return nil, err
 	}
-	return parseVideoLines(out), nil
+	return s.enricher.enrichTitles(ctx, parseVideoLines(out)), nil
 }

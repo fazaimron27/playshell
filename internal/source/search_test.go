@@ -21,7 +21,7 @@ func TestSearchReturnsLimitedParsedVideos(t *testing.T) {
 	settings := config.DefaultSettings()
 	settings.SearchLimit = 5
 	settings.SocketTimeout = 11
-	store := NewSearchStore(runner, settings)
+	store := NewSearchStore(runner, failingMetadata{}, nil, settings)
 
 	videos, err := store.Search(context.Background(), "  elixir tutorial  ")
 	if err != nil {
@@ -74,7 +74,7 @@ func TestSearchReturnsLimitedParsedVideos(t *testing.T) {
 
 func TestSearchRejectsEmptyQuery(t *testing.T) {
 	runner := &fakeRunner{}
-	store := NewSearchStore(runner, config.DefaultSettings())
+	store := NewSearchStore(runner, failingMetadata{}, nil, config.DefaultSettings())
 
 	videos, err := store.Search(context.Background(), "   ")
 	if err == nil {
@@ -91,7 +91,7 @@ func TestSearchRejectsEmptyQuery(t *testing.T) {
 func TestSearchShortLineDefaultsMissingFields(t *testing.T) {
 	// A 3-field line (id, title, live status) leaves duration/views nil.
 	runner := &fakeRunner{output: "x1" + fieldSep + "Short row" + fieldSep + "is_live"}
-	store := NewSearchStore(runner, config.DefaultSettings())
+	store := NewSearchStore(runner, failingMetadata{}, nil, config.DefaultSettings())
 
 	videos, err := store.Search(context.Background(), "q")
 	if err != nil {
@@ -114,7 +114,7 @@ func TestSearchShortLineDefaultsMissingFields(t *testing.T) {
 
 func TestSearchPropagatesRunnerError(t *testing.T) {
 	wantErr := errors.New("yt-dlp failed (exit 1): no results")
-	store := NewSearchStore(&fakeRunner{err: wantErr}, config.DefaultSettings())
+	store := NewSearchStore(&fakeRunner{err: wantErr}, failingMetadata{}, nil, config.DefaultSettings())
 
 	videos, err := store.Search(context.Background(), "q")
 	if !errors.Is(err, wantErr) {
@@ -126,7 +126,7 @@ func TestSearchPropagatesRunnerError(t *testing.T) {
 }
 
 func TestNewSearchStoreAppliesDefaults(t *testing.T) {
-	store := NewSearchStore(nil, config.Settings{})
+	store := NewSearchStore(nil, nil, nil, config.Settings{})
 	defaults := config.DefaultSettings()
 	if store.limit != defaults.SearchLimit {
 		t.Errorf("limit = %d, want the configured default %d", store.limit, defaults.SearchLimit)
@@ -136,5 +136,46 @@ func TestNewSearchStoreAppliesDefaults(t *testing.T) {
 	}
 	if _, ok := store.runner.(ExecRunner); !ok {
 		t.Errorf("runner = %T, want the default ExecRunner", store.runner)
+	}
+}
+
+func TestSearchEnrichesTitlesAndAuthors(t *testing.T) {
+	output := strings.Join([]string{
+		"aaaaaaaaaaa" + fieldSep + "Flat one" + fieldSep + "not_live" + fieldSep + "300" + fieldSep + "1000",
+		"bbbbbbbbbbb" + fieldSep + "Flat two" + fieldSep + "is_live" + fieldSep + "NA" + fieldSep + "NA",
+	}, "\n")
+	metadata := newStubMetadata()
+	metadata.titles["https://www.youtube.com/watch?v=aaaaaaaaaaa"] = "Original one"
+	metadata.titles["https://www.youtube.com/watch?v=bbbbbbbbbbb"] = "Original two"
+	metadata.fail["https://www.youtube.com/watch?v=bbbbbbbbbbb"] = errors.New("oEmbed down")
+	cache := NewCache(DefaultMaxEntries)
+	store := NewSearchStore(&fakeRunner{output: output}, metadata, cache, config.DefaultSettings())
+
+	videos, err := store.Search(context.Background(), "q")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(videos) != 2 {
+		t.Fatalf("Search returned %d videos, want 2", len(videos))
+	}
+	if videos[0].Title != "Original one" || videos[0].Author == nil || *videos[0].Author != "Some Channel" {
+		t.Errorf("video 0 = %+v, want oEmbed title and author", videos[0])
+	}
+	if videos[0].Duration == nil || *videos[0].Duration != 300 || videos[0].Views == nil || *videos[0].Views != 1000 {
+		t.Errorf("video 0 lost duration/views: %+v", videos[0])
+	}
+	if videos[1].Title != "Flat two" || videos[1].Author != nil {
+		t.Errorf("video 1 = %+v, want flat title kept and nil author", videos[1])
+	}
+	if videos[1].Live != Live {
+		t.Errorf("video 1 Live = %v, want Live", videos[1].Live)
+	}
+
+	// Second call is served from the cache: no new oEmbed call for the success.
+	if _, err := store.Search(context.Background(), "q"); err != nil {
+		t.Fatalf("Search (second): %v", err)
+	}
+	if n := metadata.callCount("https://www.youtube.com/watch?v=aaaaaaaaaaa"); n != 1 {
+		t.Errorf("oEmbed calls for aaaaaaaaaaa = %d, want 1 (second call cached)", n)
 	}
 }

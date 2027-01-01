@@ -95,7 +95,8 @@ func runTUI() error {
 // construction; the compile-time assertions below catch a drift at build time.
 func buildDeps(db *sqlx.DB, settings config.Settings) tui.Deps {
 	metadata := source.NewOEmbed(nil, settings)
-	channel := source.NewChannelStore(nil, metadata, nil, settings)
+	cache := source.NewCache(source.DefaultMaxEntries)
+	channel := source.NewChannelStore(nil, metadata, cache, settings)
 	return tui.Deps{
 		Bookmarks:       store.NewBookmarkStore(db),
 		Subscriptions:   store.NewSubscriptionStore(db),
@@ -104,8 +105,8 @@ func buildDeps(db *sqlx.DB, settings config.Settings) tui.Deps {
 		Queue:           store.NewQueueStore(db),
 		History:         store.NewHistoryStore(db),
 		Channel:         channel,
-		Search:          source.NewSearchStore(nil, settings),
-		Explore:         source.NewExploreStore(nil, settings),
+		Search:          source.NewSearchStore(nil, metadata, cache, settings),
+		Explore:         source.NewExploreStore(nil, metadata, cache, settings),
 		YouTubePlaylist: source.NewYouTubePlaylistStore(nil, settings),
 		LocalFiles:      source.NewLocalFilesStore(),
 		Metadata:        metadata,

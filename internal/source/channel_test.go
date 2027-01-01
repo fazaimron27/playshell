@@ -486,3 +486,59 @@ func latestArg(args []string) string {
 }
 
 func intPtr(n int) *int { return &n }
+
+// failingMetadata fails every lookup, so enrichment falls back to the flat
+// titles.
+type failingMetadata struct{}
+
+func (failingMetadata) Fetch(ctx context.Context, url string) (string, string, error) {
+	return "", "", errors.New("no metadata")
+}
+
+func TestChannelNameReadsPlaylistUploader(t *testing.T) {
+	runner := &fakeRunner{
+		output: "WARNING: something\n\n  Go Channel  \nsecond line\n",
+	}
+	settings := config.DefaultSettings()
+	settings.SocketTimeout = 11
+	store := NewChannelStore(runner, newStubMetadata(), nil, settings)
+
+	name, err := store.Name(context.Background(), "https://www.youtube.com/channel/UCabc")
+	if err != nil {
+		t.Fatalf("Name: %v", err)
+	}
+	if name != "Go Channel" {
+		t.Errorf("Name = %q, want %q", name, "Go Channel")
+	}
+	args := runner.recordedArgs()
+	if got := argValue(args, "--playlist-items"); got != "1" {
+		t.Errorf("--playlist-items value = %q, want 1", got)
+	}
+	if got := argValue(args, "--socket-timeout"); got != "11" {
+		t.Errorf("--socket-timeout value = %q, want 11", got)
+	}
+	if !containsArg(args, "--flat-playlist") {
+		t.Errorf("args %v missing --flat-playlist", args)
+	}
+	if latestArg(args) != "https://www.youtube.com/channel/UCabc" {
+		t.Errorf("target = %q, want the channel URL", latestArg(args))
+	}
+}
+
+func TestChannelNameErrorsOnNAOrEmpty(t *testing.T) {
+	for _, out := range []string{"", "NA\n", "WARNING: only a warning\n"} {
+		store := NewChannelStore(&fakeRunner{output: out}, newStubMetadata(), nil, config.DefaultSettings())
+		name, err := store.Name(context.Background(), "https://www.youtube.com/channel/UCabc")
+		if err == nil {
+			t.Errorf("output %q: Name = %q, want error", out, name)
+		}
+	}
+}
+
+func TestChannelNamePropagatesRunnerError(t *testing.T) {
+	wantErr := errors.New("yt-dlp failed (exit 1): nope")
+	store := NewChannelStore(&fakeRunner{err: wantErr}, newStubMetadata(), nil, config.DefaultSettings())
+	if _, err := store.Name(context.Background(), "https://www.youtube.com/channel/UCabc"); !errors.Is(err, wantErr) {
+		t.Errorf("Name err = %v, want %v", err, wantErr)
+	}
+}

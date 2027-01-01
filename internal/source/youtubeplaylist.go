@@ -2,6 +2,8 @@ package source
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -23,6 +25,18 @@ type YouTubePlaylistStore interface {
 	// playlist videos, in source order, each converted to a canonical
 	// single-video watch URL.
 	ListVideos(ctx context.Context, url string) ([]Video, error)
+	// Metadata resolves the playlist's title and channel from a bounded
+	// --dump-single-json listing. Mirrors playmark's
+	// Playmark.Source.YouTubePlaylist.metadata/1.
+	Metadata(ctx context.Context, url string) (PlaylistMetadata, error)
+}
+
+// PlaylistMetadata is a saved playlist's resolved display metadata: its title
+// and owner channel (empty when yt-dlp reported none). Mirrors playmark's
+// %{title: ..., channel: ...} playlist metadata map.
+type PlaylistMetadata struct {
+	Title   string
+	Channel string
 }
 
 // YtDlpYouTubePlaylistStore is the YouTubePlaylistStore backed by shelling out
@@ -74,6 +88,51 @@ func (p *YtDlpYouTubePlaylistStore) ListVideos(ctx context.Context, playlistURL 
 		return nil, err
 	}
 	return parsePlaylistVideoLines(out), nil
+}
+
+// Metadata runs a one-item flat JSON listing of the playlist and reads the
+// title and owner channel, mirroring playmark's YouTubePlaylist.metadata/1.
+// The channel prefers %(channel)s and falls back to %(uploader)s, and a blank
+// or "NA" value becomes the empty string.
+func (p *YtDlpYouTubePlaylistStore) Metadata(ctx context.Context, playlistURL string) (PlaylistMetadata, error) {
+	args := []string{
+		"--socket-timeout", strconv.Itoa(p.socketTimeout),
+		"--flat-playlist",
+		"--playlist-end", "1",
+		"--no-warnings",
+		"--dump-single-json",
+		playlistURL,
+	}
+	out, err := p.runner.Run(ctx, args)
+	if err != nil {
+		return PlaylistMetadata{}, err
+	}
+	return parsePlaylistMetadata(out)
+}
+
+// parsePlaylistMetadata parses a --dump-single-json playlist object into its
+// title and channel, rejecting a missing/blank/NA title with playmark's
+// wording.
+func parsePlaylistMetadata(output string) (PlaylistMetadata, error) {
+	var data struct {
+		Title    string `json:"title"`
+		Channel  string `json:"channel"`
+		Uploader string `json:"uploader"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &data); err != nil {
+		return PlaylistMetadata{}, errors.New("could not read playlist metadata")
+	}
+	if data.Title == "" || data.Title == "NA" {
+		return PlaylistMetadata{}, errors.New("could not read playlist metadata")
+	}
+	channel := data.Channel
+	if channel == "" {
+		channel = data.Uploader
+	}
+	if channel == "NA" {
+		channel = ""
+	}
+	return PlaylistMetadata{Title: data.Title, Channel: channel}, nil
 }
 
 // parsePlaylistVideoLines parses the playlist listing into video rows, keeping

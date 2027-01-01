@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/fazaimron27/playshell/internal/config"
 	"github.com/fazaimron27/playshell/internal/youtube"
@@ -135,6 +134,7 @@ type YtDlpChannelStore struct {
 	runner        Runner
 	metadata      MetadataStore
 	cache         *Cache
+	enricher      *enricher
 	limit         int
 	socketTimeout int
 	concurrency   int
@@ -171,6 +171,7 @@ func NewChannelStore(runner Runner, metadata MetadataStore, cache *Cache, s conf
 		runner:        runner,
 		metadata:      metadata,
 		cache:         cache,
+		enricher:      newEnricher(metadata, cache, s),
 		limit:         s.ChannelLimit,
 		socketTimeout: s.SocketTimeout,
 		concurrency:   s.OembedConcurrency,
@@ -197,6 +198,29 @@ func (c *YtDlpChannelStore) ListVideos(ctx context.Context, channelURL string, t
 		return nil, err
 	}
 	return c.enrichTitles(ctx, parseVideoLines(out)), nil
+}
+
+// Name resolves the channel's display name with a one-item flat listing,
+// reading the playlist-level %(playlist_uploader)s field (the video-level
+// channel/uploader fields are "NA" under --flat-playlist). Mirrors playmark's
+// Playmark.Source.Channel.name/1.
+func (c *YtDlpChannelStore) Name(ctx context.Context, channelURL string) (string, error) {
+	args := []string{
+		"--socket-timeout", strconv.Itoa(c.socketTimeout),
+		"--playlist-items", "1",
+		"--flat-playlist",
+		"--print", "%(playlist_uploader)s",
+		channelURL,
+	}
+	out, err := c.runner.Run(ctx, args)
+	if err != nil {
+		return "", err
+	}
+	name := firstNonEmptyLine(out)
+	if name == "" || name == "NA" {
+		return "", errors.New("could not read channel name")
+	}
+	return name, nil
 }
 
 // ListPlaylists fetches the channel's Playlists tab and parses the playlist
@@ -239,100 +263,11 @@ func tabURL(channelURL, segment string) (string, error) {
 	return u.String(), nil
 }
 
-// titleAuthor is one resolved (title, author) pair from an oEmbed lookup, with
-// a nil author meaning the lookup failed or the value was never cached.
-type titleAuthor struct {
-	title  string
-	author *string
-}
-
-// enrichTitles replaces each flat-playlist title with its oEmbed title (the
-// original-language one, matching what bookmarking stores) and attaches the
-// channel name as Author. Both come from the same lookup and are memoized under
-// "title:<id>" / "author:<id>", so only videos missing from the cache trigger a
-// request. Requests run in parallel bounded by the configured concurrency; a
-// video whose lookup fails keeps its flat title and a nil author, so a flaky
-// request never drops a row. A failed lookup is not cached. Order is preserved,
-// and Live/Duration/Views pass through untouched.
+// enrichTitles replaces each flat-playlist title with its oEmbed title and
+// attaches the channel name as Author through the shared enricher (see
+// enrich.go).
 func (c *YtDlpChannelStore) enrichTitles(ctx context.Context, videos []Video) []Video {
-	out := make([]Video, len(videos))
-	var misses []int
-	for i, v := range videos {
-		out[i] = v
-		if title, ok := c.cachedTitle(v.ID); ok {
-			out[i].Title = title
-			out[i].Author = c.cachedAuthor(v.ID)
-			continue
-		}
-		misses = append(misses, i)
-	}
-
-	missVideos := make([]Video, len(misses))
-	for j, i := range misses {
-		missVideos[j] = videos[i]
-	}
-	fetched := c.fetchTitles(ctx, missVideos)
-	for j, i := range misses {
-		out[i].Title = fetched[j].title
-		out[i].Author = fetched[j].author
-	}
-	return out
-}
-
-// fetchTitles looks each video up through the metadata store, at most
-// concurrency at a time, caching each success. The result is aligned with the
-// input: index j holds the resolution for videos[j].
-func (c *YtDlpChannelStore) fetchTitles(ctx context.Context, videos []Video) []titleAuthor {
-	results := make([]titleAuthor, len(videos))
-	if len(videos) == 0 {
-		return results
-	}
-
-	sem := make(chan struct{}, c.concurrency)
-	var wg sync.WaitGroup
-	for i, v := range videos {
-		sem <- struct{}{}
-		wg.Add(1)
-		go func(i int, v Video) {
-			defer wg.Done()
-			defer func() { <-sem }()
-
-			title, author, err := c.metadata.Fetch(ctx, v.URL)
-			if err != nil {
-				results[i] = titleAuthor{title: v.Title} // flat title kept, author nil
-				return
-			}
-			results[i] = titleAuthor{title: title, author: &author}
-			c.cache.Put("title:"+v.ID, title)
-			c.cache.Put("author:"+v.ID, author)
-		}(i, v)
-	}
-	wg.Wait()
-	return results
-}
-
-// cachedTitle returns the memoized title for a video id, if present.
-func (c *YtDlpChannelStore) cachedTitle(id string) (string, bool) {
-	value, ok := c.cache.Get("title:" + id)
-	if !ok {
-		return "", false
-	}
-	title, ok := value.(string)
-	return title, ok
-}
-
-// cachedAuthor returns the memoized author for a video id, or nil when it was
-// never cached (a title hit does not guarantee an author hit).
-func (c *YtDlpChannelStore) cachedAuthor(id string) *string {
-	value, ok := c.cache.Get("author:" + id)
-	if !ok {
-		return nil
-	}
-	author, ok := value.(string)
-	if !ok {
-		return nil
-	}
-	return &author
+	return c.enricher.enrichTitles(ctx, videos)
 }
 
 // parseVideoLines parses yt-dlp flat-playlist output (the videoPrintTemplate

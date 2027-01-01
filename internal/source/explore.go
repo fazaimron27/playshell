@@ -35,20 +35,31 @@ type ExploreStore interface {
 // YtDlpExploreStore is the ExploreStore backed by shelling out to yt-dlp.
 type YtDlpExploreStore struct {
 	runner        Runner
+	metadata      MetadataStore
+	cache         *Cache
+	enricher      *enricher
 	limit         int
 	socketTimeout int
 }
 
 var _ ExploreStore = (*YtDlpExploreStore)(nil)
 
-// NewExploreStore builds an explore source. runner nil falls back to ExecRunner;
-// non-positive ExploreLimit/SocketTimeout values in s fall back to the built-in
-// defaults (20 recommendations, 30 seconds), mirroring playmark's read-site
-// defaults.
-func NewExploreStore(runner Runner, s config.Settings) *YtDlpExploreStore {
+// NewExploreStore builds an explore source. runner nil falls back to
+// ExecRunner, metadata nil to an OEmbed store built from s (so the configured
+// oembed_timeout_ms is honored), and cache nil to a fresh default-sized Cache.
+// Non-positive ExploreLimit/SocketTimeout/OembedConcurrency values in s fall
+// back to the built-in defaults (20 recommendations, 30 seconds, concurrency
+// 10), mirroring playmark's read-site defaults.
+func NewExploreStore(runner Runner, metadata MetadataStore, cache *Cache, s config.Settings) *YtDlpExploreStore {
 	defaults := config.DefaultSettings()
 	if runner == nil {
 		runner = ExecRunner{}
+	}
+	if metadata == nil {
+		metadata = NewOEmbed(nil, s)
+	}
+	if cache == nil {
+		cache = NewCache(DefaultMaxEntries)
 	}
 	if s.ExploreLimit <= 0 {
 		s.ExploreLimit = defaults.ExploreLimit
@@ -58,6 +69,9 @@ func NewExploreStore(runner Runner, s config.Settings) *YtDlpExploreStore {
 	}
 	return &YtDlpExploreStore{
 		runner:        runner,
+		metadata:      metadata,
+		cache:         cache,
+		enricher:      newEnricher(metadata, cache, s),
 		limit:         s.ExploreLimit,
 		socketTimeout: s.SocketTimeout,
 	}
@@ -78,7 +92,7 @@ func (e *YtDlpExploreStore) Explore(ctx context.Context) ([]Video, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseExploreLines(out), nil
+	return e.enricher.enrichTitles(ctx, parseExploreLines(out)), nil
 }
 
 // parseExploreLines parses the homepage listing into video rows, dropping

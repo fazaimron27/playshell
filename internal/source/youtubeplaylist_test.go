@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -118,5 +119,68 @@ func TestNewYouTubePlaylistStoreDefaults(t *testing.T) {
 	}
 	if _, ok := store.runner.(ExecRunner); !ok {
 		t.Errorf("runner = %T, want ExecRunner", store.runner)
+	}
+}
+
+func TestYouTubePlaylistMetadata(t *testing.T) {
+	runner := &fakeRunner{
+		output: `{"title":"Go Guides","channel":"Go Channel","uploader":"Other"}`,
+	}
+	settings := config.DefaultSettings()
+	settings.SocketTimeout = 11
+	store := NewYouTubePlaylistStore(runner, settings)
+
+	meta, err := store.Metadata(context.Background(), "https://www.youtube.com/playlist?list=PLabc")
+	if err != nil {
+		t.Fatalf("Metadata: %v", err)
+	}
+	if meta.Title != "Go Guides" || meta.Channel != "Go Channel" {
+		t.Errorf("Metadata = %+v, want title Go Guides / channel Go Channel", meta)
+	}
+	args := runner.recordedArgs()
+	for _, want := range []string{"--flat-playlist", "--no-warnings", "--dump-single-json"} {
+		if !containsArg(args, want) {
+			t.Errorf("args %v missing %q", args, want)
+		}
+	}
+	if got := argValue(args, "--playlist-end"); got != "1" {
+		t.Errorf("--playlist-end value = %q, want 1", got)
+	}
+	if latestArg(args) != "https://www.youtube.com/playlist?list=PLabc" {
+		t.Errorf("target = %q, want the playlist URL", latestArg(args))
+	}
+}
+
+func TestYouTubePlaylistMetadataFallsBackToUploader(t *testing.T) {
+	meta, err := parsePlaylistMetadata(`{"title":"Mix","uploader":"Uploader Name"}`)
+	if err != nil {
+		t.Fatalf("parsePlaylistMetadata: %v", err)
+	}
+	if meta.Title != "Mix" || meta.Channel != "Uploader Name" {
+		t.Errorf("Metadata = %+v, want uploader fallback", meta)
+	}
+	// "NA" channel becomes empty.
+	meta, err = parsePlaylistMetadata(`{"title":"Mix","channel":"NA"}`)
+	if err != nil {
+		t.Fatalf("parsePlaylistMetadata: %v", err)
+	}
+	if meta.Channel != "" {
+		t.Errorf("Channel = %q, want empty for NA", meta.Channel)
+	}
+}
+
+func TestYouTubePlaylistMetadataRejectsBadJSONOrTitle(t *testing.T) {
+	for _, out := range []string{"not json", `{"title":""}`, `{"title":"NA"}`} {
+		if _, err := parsePlaylistMetadata(out); err == nil {
+			t.Errorf("parsePlaylistMetadata(%q) = nil error, want error", out)
+		}
+	}
+}
+
+func TestYouTubePlaylistMetadataPropagatesRunnerError(t *testing.T) {
+	wantErr := errors.New("yt-dlp failed (exit 1): nope")
+	store := NewYouTubePlaylistStore(&fakeRunner{err: wantErr}, config.DefaultSettings())
+	if _, err := store.Metadata(context.Background(), "https://www.youtube.com/playlist?list=PLabc"); !errors.Is(err, wantErr) {
+		t.Errorf("Metadata err = %v, want %v", err, wantErr)
 	}
 }
