@@ -34,11 +34,61 @@ var (
 	hintStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
 	inputStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
 
+	// selectedStyle is playmark's highlight_style: black text on a cyan
+	// background, bold, so the cursor row is a full-width bar.
+	selectedStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color("51"))
+	// tableTitleStyle names the bordered table block, e.g. " Bookmarks ".
+	tableTitleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("51"))
+	// placeholderStyle colors an empty text field's hint (playmark's
+	// placeholder_style: dark gray) and cursorStyle is the editing cursor
+	// (playmark's reversed block).
+	placeholderStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	cursorStyle      = lipgloss.NewStyle().Reverse(true)
+	// errorStyle is playmark's :red footer status; successStyle is :green.
+	errorStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
+	successStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
+	infoStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("14"))
+
+	// Box styles: every widget in playmark is a rounded bordered block.
+	headerBoxStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("212")).
+			Foreground(lipgloss.Color("212")).
+			Bold(true).
+			Align(lipgloss.Center)
+	tableBoxStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder())
+	inputBoxStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("10"))
+	footerBoxStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("12")).
+			Align(lipgloss.Center)
+	// infoBoxStyle is the cyan-bordered block playmark uses for the help,
+	// queue, history and now-playing panel.
+	infoBoxStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("51"))
+
 	// selectedMark is the row marker for the cursor row; plainMark keeps the
 	// other rows' columns aligned under it.
 	selectedMark = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("51")).Render("▶ ")
 	plainMark    = "  "
 )
+
+// defaultWidth is the fallback terminal width before the first
+// tea.WindowSizeMsg arrives (and in tests that build a zero-value Model).
+const defaultWidth = 80
+
+// effectiveWidth returns the terminal width to lay out against: the reported
+// width when known, else the default.
+func effectiveWidth(m Model) int {
+	if m.Width > 0 {
+		return m.Width
+	}
+	return defaultWidth
+}
 
 // View renders the model as the TUI's screen: the header line, the body for
 // the current mode, the input row when a text field is open, the one-row
@@ -64,7 +114,8 @@ func View(m Model) string {
 // --- header ---------------------------------------------------------------------
 
 func header(m Model) string {
-	return headerStyle.Render("playshell — " + section(m))
+	style := headerBoxStyle.Width(effectiveWidth(m) - 2) // -2 for the border columns
+	return style.Render("playshell — " + section(m))
 }
 
 // section names the page in the header: an overlay names itself, browsing a
@@ -220,7 +271,7 @@ func channelPlaylistsBody(m Model) string {
 	if m.ChannelPlaylistFilter != "" {
 		empty = `No matches for "` + m.ChannelPlaylistFilter + `".`
 	}
-	return table([]string{"Playlist"}, rows, []int{60}, m.ChannelPlaylistSelected, empty)
+	return table(effectiveWidth(m), " Channel playlists ", []string{"Playlist"}, rows, []int{100}, m.ChannelPlaylistSelected, empty)
 }
 
 // baseBody renders the four base lists, each narrowed by the active filter
@@ -236,7 +287,7 @@ func baseBody(m Model) string {
 		for _, b := range bookmarks {
 			rows = append(rows, []string{b.Title, b.Channel})
 		}
-		return table([]string{"Title", "Channel"}, rows, []int{48, 28}, m.Selected,
+		return table(effectiveWidth(m), " Bookmarks ", []string{"Title", "Channel"}, rows, []int{65, 35}, m.Selected,
 			`No bookmarks yet. Press "a" to add one.`)
 	case ViewSubscriptions:
 		subscriptions := narrow(m.Subscriptions, m.Filter, subscriptionFields())
@@ -244,7 +295,7 @@ func baseBody(m Model) string {
 		for _, s := range subscriptions {
 			rows = append(rows, []string{s.Name, s.URL})
 		}
-		return table([]string{"Channel", "URL"}, rows, []int{28, 48}, m.Selected,
+		return table(effectiveWidth(m), " Subscriptions ", []string{"Channel", "URL"}, rows, []int{40, 60}, m.Selected,
 			`No subscriptions yet. Press "a" to add a channel.`)
 	case ViewPlaylists:
 		playlists := narrow(m.Playlists, m.Filter, playlistFields())
@@ -252,7 +303,7 @@ func baseBody(m Model) string {
 		for _, p := range playlists {
 			rows = append(rows, []string{p.Title, p.Channel})
 		}
-		return table([]string{"Playlist", "Channel"}, rows, []int{36, 40}, m.Selected,
+		return table(effectiveWidth(m), " Playlists ", []string{"Playlist", "Channel"}, rows, []int{40, 60}, m.Selected,
 			`No playlists yet. Press "a" to add a YouTube playlist.`)
 	case ViewLocals:
 		locals := narrow(m.Locals, m.Filter, localFields())
@@ -260,7 +311,7 @@ func baseBody(m Model) string {
 		for _, l := range locals {
 			rows = append(rows, []string{l.Name, l.Path})
 		}
-		return table([]string{"Name", "Directory"}, rows, []int{28, 48}, m.Selected,
+		return table(effectiveWidth(m), " Locals ", []string{"Name", "Directory"}, rows, []int{40, 60}, m.Selected,
 			`No local directories yet. Press "a" to register one.`)
 	default:
 		return warnStyle.Render("No items.")
@@ -283,7 +334,7 @@ func videosBody(m Model) string {
 		for _, e := range localRows {
 			rows = append(rows, []string{e.Name, localEntryType(e)})
 		}
-		return table([]string{"Name", "Type"}, rows, []int{60, 10}, m.Selected,
+		return table(effectiveWidth(m), " Files ", []string{"Name", "Type"}, rows, []int{80, 20}, m.Selected,
 			"No media files or folders in this directory.")
 	case m.VideoTab == source.TabStreams:
 		videos := narrow(m.Videos, m.Filter, videoFields())
@@ -291,7 +342,7 @@ func videosBody(m Model) string {
 		for _, v := range videos {
 			rows = append(rows, []string{v.Title, liveBadge(v.Live)})
 		}
-		return table([]string{"Title", "Status"}, rows, []int{66, 8}, m.Selected,
+		return table(effectiveWidth(m), " Streams ", []string{"Title", "Status"}, rows, []int{85, 15}, m.Selected,
 			"No streams in this channel.")
 	default:
 		videos := narrow(m.Videos, m.Filter, videoFields())
@@ -299,7 +350,7 @@ func videosBody(m Model) string {
 		for _, v := range videos {
 			rows = append(rows, videoRow(v))
 		}
-		return table([]string{"Title", "Duration", "Views"}, rows, []int{58, 8, 8}, m.Selected,
+		return table(effectiveWidth(m), " Videos ", []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.Selected,
 			"No videos in this channel.")
 	}
 }
@@ -313,13 +364,13 @@ func searchBody(m Model) string {
 		if m.Mode == ModeSearchLoading {
 			hint = "Searching…"
 		}
-		return table([]string{"Title", "Duration", "Views"}, nil, []int{58, 8, 8}, 0, hint)
+		return table(effectiveWidth(m), " Search ", []string{"Title", "Duration", "Views"}, nil, []int{64, 16, 20}, 0, hint)
 	}
 	rows := make([][]string, 0, len(m.SearchVideos))
 	for _, v := range visibleSearch(m) {
 		rows = append(rows, videoRow(v))
 	}
-	return table([]string{"Title", "Duration", "Views"}, rows, []int{58, 8, 8}, m.SearchSelected,
+	return table(effectiveWidth(m), " Search ", []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.SearchSelected,
 		"No search results.")
 }
 
@@ -328,14 +379,14 @@ func searchBody(m Model) string {
 // list. The loading state renders an empty table with a hint.
 func exploreBody(m Model) string {
 	if m.Mode == ModeExploreLoading {
-		return table([]string{"Title", "Duration", "Views"}, nil, []int{58, 8, 8}, 0,
+		return table(effectiveWidth(m), " Explore ", []string{"Title", "Duration", "Views"}, nil, []int{64, 16, 20}, 0,
 			"Loading YouTube recommendations…")
 	}
 	rows := make([][]string, 0, len(m.ExploreVideos))
 	for _, v := range m.ExploreVideos {
 		rows = append(rows, videoRow(v))
 	}
-	return table([]string{"Title", "Duration", "Views"}, rows, []int{58, 8, 8}, m.ExploreSelected,
+	return table(effectiveWidth(m), " Explore ", []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.ExploreSelected,
 		"No recommendations.")
 }
 
@@ -351,7 +402,7 @@ func queueBody(m Model) string {
 		}
 		rows = append(rows, []string{strconv.Itoa(i + 1), q.Title, source})
 	}
-	return table([]string{"#", "Title", "Source"}, rows, []int{4, 60, 8}, m.QueueSelected,
+	return table(effectiveWidth(m), " Queue ", []string{"#", "Title", "Source"}, rows, []int{5, 75, 20}, m.QueueSelected,
 		"Queue is empty. Press \"e\" on a video to enqueue it.")
 }
 
@@ -363,7 +414,7 @@ func historyBody(m Model) string {
 	for _, h := range m.History {
 		rows = append(rows, []string{h.Title, h.PlayedAt.Format("2006-01-02 15:04")})
 	}
-	return table([]string{"Title", "Played"}, rows, []int{60, 18}, m.HistorySelected,
+	return table(effectiveWidth(m), " History ", []string{"Title", "Played"}, rows, []int{75, 25}, m.HistorySelected,
 		"No watch history yet. Plays land here automatically.")
 }
 
@@ -371,7 +422,7 @@ func historyBody(m Model) string {
 // kept in lockstep with the key handlers by hand (playmark's help_body/0) —
 // the footer only surfaces a mode's most relevant keys, this lists them all.
 func helpBody() string {
-	return strings.Join([]string{
+	lines := []string{
 		"Global (from any browse list)",
 		"  S: search   E: explore   Q: queue   H: history",
 		"  ?: this help   q: quit",
@@ -414,15 +465,33 @@ func helpBody() string {
 		"  Esc: cancel and go back (the player never starts)",
 		"",
 		"Esc / ?: close this help",
-	}, "\n")
+	}
+	return infoBoxStyle.Align(lipgloss.Left).Render(tableTitleStyle.Render(" Help ") + "\n" + strings.Join(lines, "\n"))
 }
 
-// table renders rows under a header at fixed column widths, marking the
-// selected row. Cells are padded to their column's width (long cells are
-// truncated with an ellipsis), so columns stay aligned whatever the content.
-func table(headers []string, rows [][]string, widths []int, selected int, empty string) string {
+// table renders rows under a header inside a rounded bordered block, marking
+// the selected row with a full-width black-on-cyan highlight bar and a ▶
+// symbol. title names the block (playmark's table titles, e.g. " Bookmarks ");
+// width is the terminal width the block lays out to. Column widths are
+// percentages of the inner width: widths[i] is the percentage share of that
+// column. Cells are padded to their column's width (long cells are truncated
+// with an ellipsis) so columns stay aligned whatever the content. An empty
+// list renders the empty message centered in yellow inside the same border.
+func table(width int, title string, headers []string, rows [][]string, widths []int, selected int, empty string) string {
+	inner := width - 4 // two border columns plus two padding columns
+	if inner < 10 {
+		inner = 10
+	}
+	colWidths := scaleWidths(widths, inner)
+
 	if len(rows) == 0 {
-		return warnStyle.Render(empty)
+		box := infoBoxStyle.Width(inner + 2)
+		lines := []string{}
+		if title != "" {
+			lines = append(lines, tableTitleStyle.Render(title))
+		}
+		lines = append(lines, warnStyle.Render(clipTo(empty, inner)))
+		return box.Render(strings.Join(lines, "\n"))
 	}
 	if selected < 0 {
 		selected = 0
@@ -431,16 +500,65 @@ func table(headers []string, rows [][]string, widths []int, selected int, empty 
 		selected = len(rows) - 1
 	}
 
-	var b strings.Builder
-	b.WriteString(tableHeadStyle.Render(joinRow(headers, widths)) + "\n")
-	for i, row := range rows {
-		mark := plainMark
-		if i == selected {
-			mark = selectedMark
-		}
-		b.WriteString(mark + joinRow(row, widths) + "\n")
+	var lines []string
+	if title != "" {
+		lines = append(lines, tableTitleStyle.Render(title))
 	}
-	return strings.TrimRight(b.String(), "\n")
+	lines = append(lines, tableHeadStyle.Render(joinRow(headers, colWidths)))
+	for i, row := range rows {
+		if i == selected {
+			lines = append(lines, selectedStyle.Render("▶ "+joinRow(row, colWidths)))
+		} else {
+			lines = append(lines, "  "+joinRow(row, colWidths))
+		}
+	}
+	return infoBoxStyle.Width(inner + 2).Render(strings.Join(lines, "\n"))
+}
+
+// scaleWidths turns percentage shares into concrete column widths totaling
+// at most inner (leaving room for the two-space gaps between columns). A
+// widths slice whose entries are already pixel-ish (total <= 100 and not all
+// small) is treated as percentages regardless: playmark uses percentages, so
+// every column is a share.
+func scaleWidths(widths []int, inner int) []int {
+	if len(widths) == 0 {
+		return widths
+	}
+	total := 0
+	for _, w := range widths {
+		total += w
+	}
+	if total <= 0 {
+		return widths
+	}
+	gaps := 2 * (len(widths) - 1)
+	avail := inner - gaps
+	if avail < len(widths) {
+		avail = len(widths)
+	}
+	out := make([]int, len(widths))
+	used := 0
+	for i, w := range widths {
+		share := w * avail / total
+		if share < 1 {
+			share = 1
+		}
+		out[i] = share
+		used += share
+	}
+	// Give any rounding remainder to the first column.
+	if used < avail {
+		out[0] += avail - used
+	}
+	return out
+}
+
+// clipTo truncates s to width display columns.
+func clipTo(s string, width int) string {
+	if runewidth.StringWidth(s) > width {
+		return runewidth.Truncate(s, width, "...")
+	}
+	return s
 }
 
 func joinRow(cells []string, widths []int) string {
@@ -567,7 +685,7 @@ func nowPlayingStrip(m Model) string {
 // list, so the panel stays minimal.
 func nowPlayingPanel(p *Playing) string {
 	if p == nil {
-		return warnStyle.Render("Playing…")
+		return infoBoxStyle.Render("Playing…")
 	}
 	lines := []string{stripStyle.Render("▶ " + orUnknown(p.Title))}
 	if p.Author != nil && strings.TrimSpace(*p.Author) != "" {
@@ -581,7 +699,7 @@ func nowPlayingPanel(p *Playing) string {
 		}
 		lines = append(lines, fmt.Sprintf("%d %s", *p.Chapters, noun))
 	}
-	return strings.Join(lines, "\n")
+	return infoBoxStyle.Align(lipgloss.Center).Render(strings.Join(lines, "\n"))
 }
 
 func controlLabel(c ControlState) string {
@@ -605,32 +723,53 @@ func orUnknown(s string) string {
 // --- input row ----------------------------------------------------------------------
 
 // inputRow renders the text-field modes: the add input and the filter fields.
-// Empty for modes without one.
+// Mirrors playmark's input_widget/1 — a bordered block titled per mode, with
+// a placeholder when the field is empty and a visible cursor block at the
+// editing position. Empty string for modes without a text field.
 func inputRow(m Model) string {
-	var label string
+	var title, placeholder string
 	switch m.Mode {
 	case ModeInput:
-		label = inputLabel(m.View)
-	case ModeFilter, ModeSearchFilter, ModeChannelPlaylistsFilter:
-		label = "Filter"
+		title, placeholder = inputLabels(m.View)
+	case ModeFilter:
+		title = " Filter "
+	case ModeSearchFilter:
+		title = " Filter search results "
+	case ModeChannelPlaylistsFilter:
+		title = " Filter channel playlists "
 	case ModeSearchInput:
-		label = "Search YouTube"
+		title, placeholder = " Search YouTube — type a query ", "today's news"
 	default:
 		return ""
 	}
-	return inputStyle.Render(label + ": " + m.Input)
+	inner := effectiveWidth(m) - 4
+	if inner < 10 {
+		inner = 10
+	}
+	var text string
+	if m.Input == "" && placeholder != "" {
+		text = placeholderStyle.Render(placeholder)
+		// A cursor ahead of an empty placeholder is how the empty field
+		// shows that it is focused.
+		text = cursorStyle.Render(" ") + text
+	} else {
+		text = m.Input + cursorStyle.Render(" ")
+	}
+	return inputBoxStyle.Width(inner + 2).Render(title + "\n" + clipTo(text, inner))
 }
 
-func inputLabel(v BaseView) string {
+// inputLabels returns the bordered-field title and placeholder for the add
+// field, mirroring playmark's input_labels/1.
+func inputLabels(v BaseView) (title, placeholder string) {
 	switch v {
 	case ViewSubscriptions:
-		return "Add subscription"
+		return " Add subscription — paste a channel URL ", "https://www.youtube.com/@handle/videos"
 	case ViewPlaylists:
-		return "Add playlist"
+		return " Add playlist — paste a YouTube playlist URL ", "https://www.youtube.com/playlist?list=..."
 	case ViewLocals:
-		return "Register directory"
+		return " Register directory — type a path ", "~/Videos"
 	default:
-		return "Add bookmark"
+		return " Add bookmark — paste a YouTube URL ", "https://www.youtube.com/watch?v=..."
 	}
 }
 
@@ -641,12 +780,35 @@ func inputLabel(v BaseView) string {
 // playmark's footer_content/1.
 func footer(m Model) string {
 	text, style := footerContent(m)
-	return style.Render(text)
+	// Lay out to the terminal width like the tables, but never narrower than
+	// the text plus border and padding: the longest hint row is 87 columns,
+	// which would wrap inside an 80-column bordered block.
+	width := effectiveWidth(m)
+	for _, line := range strings.Split(text, "\n") {
+		if w := runewidth.StringWidth(line) + 4; w > width {
+			width = w
+		}
+	}
+	return footerBoxStyle.Width(width - 2).Render(style.Render(text))
+}
+
+// statusStyle picks the footer color for a transient status line. Go's
+// Model.Status is a bare *string (no kind), so a failure is recognized by
+// wording — any status that reads as an error (contains "failed", "Could not",
+// "error", or "Invalid") is red; everything else is the green info color.
+func statusStyle(status string) lipgloss.Style {
+	lower := strings.ToLower(status)
+	for _, marker := range []string{"failed", "could not", "error", "invalid", "already ", "not a directory", "can't", "cannot"} {
+		if strings.Contains(lower, marker) {
+			return errorStyle
+		}
+	}
+	return successStyle
 }
 
 func footerContent(m Model) (string, lipgloss.Style) {
 	if m.Status != nil && *m.Status != "" {
-		return *m.Status, warnStyle
+		return *m.Status, statusStyle(*m.Status)
 	}
 	if m.Confirm != nil {
 		return fmt.Sprintf("%s  (y: yes | any other key: cancel)", m.Confirm.Prompt), warnStyle
@@ -666,13 +828,13 @@ func footerContent(m Model) (string, lipgloss.Style) {
 	case ModeFilter:
 		return "type to filter | Enter/Esc: keep | backspace: edit", hintStyle
 	case ModePlaying:
-		return "Preparing playback… (Esc to cancel)", hintStyle
+		return "Preparing playback… (Esc to cancel)", infoStyle
 	case ModeFetching:
-		return "Working… (Esc to cancel)", hintStyle
+		return "Working… (Esc to cancel)", infoStyle
 	case ModeLoading, ModeChannelPlaylistsLoading, ModeExploreLoading:
-		return "Loading… (Esc to cancel)", hintStyle
+		return "Loading… (Esc to cancel)", infoStyle
 	case ModeSearchLoading:
-		return "Searching… (Esc to cancel)", hintStyle
+		return "Searching… (Esc to cancel)", infoStyle
 	case ModeList:
 		return browseFooter(m.View), hintStyle
 	case ModeVideos:

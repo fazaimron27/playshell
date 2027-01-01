@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
 	"github.com/fazaimron27/playshell/internal/source"
 	"github.com/fazaimron27/playshell/internal/store"
 )
@@ -701,5 +704,170 @@ func TestQueueAndHistoryModesRender(t *testing.T) {
 	}
 	if !strings.Contains(out, "Watched thing") {
 		t.Errorf("history render missing row:\n%s", out)
+	}
+}
+
+// --- visual chrome -------------------------------------------------------------------
+
+func TestViewHeaderIsRoundedBorderedAndCentered(t *testing.T) {
+	out := View(Model{Mode: ModeList, View: ViewBookmarks})
+	if !strings.Contains(out, "╭") || !strings.Contains(out, "╮") || !strings.Contains(out, "╰") || !strings.Contains(out, "╯") {
+		t.Errorf("View output missing rounded border corners:\n%s", out)
+	}
+	if !strings.Contains(out, "playshell — Bookmarks") {
+		t.Errorf("View output missing header text:\n%s", out)
+	}
+	// Header text has padding on both sides inside the border (centered).
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "playshell — Bookmarks") {
+			inner := strings.TrimPrefix(strings.TrimSuffix(line, "│"), "│")
+			idx := strings.Index(inner, "playshell — Bookmarks")
+			leftPad := idx
+			rightPad := len(inner) - idx - len("playshell — Bookmarks")
+			if leftPad < 2 || rightPad < 2 {
+				t.Errorf("header text not centered: %q", line)
+			}
+			if leftPad-rightPad > 1 || rightPad-leftPad > 1 {
+				t.Errorf("header padding asymmetric (%d vs %d): %q", leftPad, rightPad, line)
+			}
+		}
+	}
+}
+
+func TestViewTableHasTitleAndSelectedHighlight(t *testing.T) {
+	m := Model{
+		Mode: ModeList, View: ViewBookmarks, Width: 80, Selected: 1,
+		Bookmarks: []store.Bookmark{
+			{Title: "First", Channel: "A"},
+			{Title: "Second", Channel: "B"},
+		},
+	}
+	out := View(m)
+	if !strings.Contains(out, " Bookmarks ") {
+		t.Errorf("table title missing:\n%s", out)
+	}
+	// Selected row carries the black-on-cyan bold highlight (ANSI 30;48;5;51 or
+	// equivalent lipgloss rendering) and the ▶ marker; the other row does not.
+	var selectedLine, otherLine string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "Second") {
+			selectedLine = line
+		}
+		if strings.Contains(line, "First") {
+			otherLine = line
+		}
+	}
+	if !strings.Contains(selectedLine, "▶") {
+		t.Errorf("selected line missing ▶ marker: %q", selectedLine)
+	}
+	if strings.Contains(otherLine, "▶") {
+		t.Errorf("non-selected line has ▶ marker: %q", otherLine)
+	}
+	// The selected-row style carries the black-on-cyan bold highlight.
+	if selectedStyle.GetBackground() == nil || selectedStyle.GetBackground() == (lipgloss.NoColor{}) {
+		t.Errorf("selectedStyle has no background color")
+	}
+	if selectedStyle.GetForeground() == nil || selectedStyle.GetForeground() == (lipgloss.NoColor{}) {
+		t.Errorf("selectedStyle has no foreground color")
+	}
+}
+
+func TestViewEmptyTableRendersBorderedEmptyHint(t *testing.T) {
+	out := View(Model{Mode: ModeList, View: ViewBookmarks})
+	if !strings.Contains(out, "╭") || !strings.Contains(out, `No bookmarks yet`) {
+		t.Errorf("empty table missing border or hint:\n%s", out)
+	}
+}
+
+func TestViewInputRowIsBorderedWithTitleAndPlaceholder(t *testing.T) {
+	m := Model{Mode: ModeInput, View: ViewBookmarks, Width: 80}
+	out := View(m)
+	if !strings.Contains(out, "Add bookmark") {
+		t.Errorf("input title missing:\n%s", out)
+	}
+	if !strings.Contains(out, "https://www.youtube.com/watch?v=") {
+		t.Errorf("input placeholder missing:\n%s", out)
+	}
+	// Typed input replaces the placeholder.
+	m.Input = "https://youtu.be/x"
+	out = View(m)
+	if !strings.Contains(out, "https://youtu.be/x") {
+		t.Errorf("typed input missing:\n%s", out)
+	}
+	if strings.Contains(out, "placeholder") {
+		t.Errorf("unexpected placeholder text:\n%s", out)
+	}
+}
+
+func TestViewSearchInputPlaceholder(t *testing.T) {
+	out := View(Model{Mode: ModeSearchInput, Width: 80})
+	if !strings.Contains(out, "Search YouTube") || !strings.Contains(out, "today's news") {
+		t.Errorf("search input row missing title/placeholder:\n%s", out)
+	}
+}
+
+func TestViewWindowSizeMsgSetsModelAndWidth(t *testing.T) {
+	m := Model{Mode: ModeList, View: ViewBookmarks}
+	m, cmd := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if cmd != nil {
+		t.Errorf("WindowSizeMsg returned a cmd, want nil")
+	}
+	if m.Width != 120 || m.Height != 40 {
+		t.Errorf("Model size = %dx%d, want 120x40", m.Width, m.Height)
+	}
+	out := View(m)
+	// The header border grows to the reported width (120 incl. border).
+	headerLine := strings.SplitN(out, "\n", 2)[0]
+	if got := len([]rune(headerLine)); got != 120 {
+		t.Errorf("header width = %d runes, want 120; line:\n%s", got, headerLine)
+	}
+}
+
+func TestViewDefaultWidthIs80(t *testing.T) {
+	if effectiveWidth(Model{}) != 80 {
+		t.Errorf("effectiveWidth(zero Model) = %d, want 80", effectiveWidth(Model{}))
+	}
+	if effectiveWidth(Model{Width: 132}) != 132 {
+		t.Errorf("effectiveWidth(132) = %d, want 132", effectiveWidth(Model{Width: 132}))
+	}
+}
+
+func TestFooterBorderedCenteredAndColored(t *testing.T) {
+	out := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80})
+	if !strings.Contains(out, "╭") || !strings.Contains(out, "╯") {
+		t.Errorf("footer missing rounded border:\n%s", out)
+	}
+	// Info status → green; error-looking status → red; both rendered in the footer.
+	ok := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Status: strPtr("Added a bookmark")})
+	if !strings.Contains(ok, "Added a bookmark") {
+		t.Errorf("info status missing:\n%s", ok)
+	}
+	if errOut := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Status: strPtr("Could not load videos: boom")}); !strings.Contains(errOut, "Could not load videos: boom") {
+		t.Errorf("error status missing:\n%s", errOut)
+	}
+	// statusStyle picks the error color for failure-looking text and the
+	// success/info color otherwise (styles are compared by their foreground).
+	if statusStyle("Added a bookmark").GetForeground() != successStyle.GetForeground() {
+		t.Errorf("info status not colored as success")
+	}
+	if statusStyle("Could not load videos: boom").GetForeground() != errorStyle.GetForeground() {
+		t.Errorf("error status not colored as error")
+	}
+	if statusStyle("Playback stopped").GetForeground() != successStyle.GetForeground() {
+		t.Errorf("neutral status not colored as success")
+	}
+	if errorStyle.GetForeground() == successStyle.GetForeground() {
+		t.Errorf("errorStyle and successStyle share a foreground")
+	}
+}
+
+func TestViewPlaybackPanelAndHelpAreBordered(t *testing.T) {
+	out := View(Model{Mode: ModeHelp, Width: 80})
+	if !strings.Contains(out, "Help") || !strings.Contains(out, "╭") {
+		t.Errorf("help overlay missing border/title:\n%s", out)
+	}
+	panel := View(Model{Mode: ModePlaying, Width: 80, Playing: &Playing{Title: "A video", Control: ControlReady}})
+	if !strings.Contains(panel, "A video") || !strings.Contains(panel, "╭") {
+		t.Errorf("now playing panel missing border/title:\n%s", panel)
 	}
 }

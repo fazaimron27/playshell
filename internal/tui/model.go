@@ -350,6 +350,11 @@ type Model struct {
 	// Playback and transient footer status.
 	Playing *Playing
 	Status  *string
+
+	// Terminal size, from tea.WindowSizeMsg. Zero until the first report;
+	// View falls back to a default width when it is zero.
+	Width  int
+	Height int
 }
 
 // Init builds the initial Model, loading the context lists from the stores

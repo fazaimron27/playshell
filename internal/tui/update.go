@@ -57,6 +57,10 @@ func setStatus(m Model, status string) (Model, tea.Cmd) {
 // handler, async result messages to their commit clause. It never blocks.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.Width = msg.Width
+		m.Height = msg.Height
+		return m, nil
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	case statusClearMsg:
