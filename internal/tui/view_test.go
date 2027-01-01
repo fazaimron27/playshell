@@ -217,6 +217,205 @@ func TestViewBaseLists(t *testing.T) {
 	}
 }
 
+func TestViewFilteredBaseListRendersOnlyMatchingRows(t *testing.T) {
+	m := Model{
+		Mode:   ModeList,
+		View:   ViewBookmarks,
+		Filter: "go",
+		Bookmarks: []store.Bookmark{
+			{ID: 1, URL: "https://youtu.be/a", Title: "Go Talk", Channel: "Gopher"},
+			{ID: 2, URL: "https://youtu.be/b", Title: "Rust Conf", Channel: "Rustaceans"},
+			{ID: 3, URL: "https://youtu.be/c", Title: "Elixir School", Channel: "Dojo"},
+		},
+	}
+	out := View(m)
+	assertContains(t, out, []string{"Go Talk"})
+	for _, hidden := range []string{"Rust Conf", "Elixir School"} {
+		if strings.Contains(out, hidden) {
+			t.Errorf("filtered view rendered non-matching row %q:\n%s", hidden, out)
+		}
+	}
+}
+
+func TestViewFilteredBaseListSelectedRowMatchesVisibleList(t *testing.T) {
+	m := Model{
+		Mode:     ModeList,
+		View:     ViewBookmarks,
+		Filter:   "go",
+		Selected: 1,
+		Bookmarks: []store.Bookmark{
+			{ID: 1, URL: "https://youtu.be/a", Title: "Go Talk", Channel: "Gopher"},
+			{ID: 2, URL: "https://youtu.be/b", Title: "Another Go", Channel: "Gopher"},
+			{ID: 3, URL: "https://youtu.be/c", Title: "Rust Conf", Channel: "Rustaceans"},
+		},
+	}
+	out := View(m)
+	var marked string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "▶") {
+			marked = line
+		}
+	}
+	if !strings.Contains(marked, "Another Go") {
+		t.Errorf("selected row = %q, want the second visible row %q:\n%s", marked, "Another Go", out)
+	}
+	row, ok := selectedRow(m)
+	if !ok || row.Title != "Another Go" {
+		t.Errorf("selectedRow = %+v (ok=%v), want Another Go", row, ok)
+	}
+	if strings.Contains(out, "Rust Conf") {
+		t.Errorf("filtered view rendered non-matching row:\n%s", out)
+	}
+}
+
+func TestViewFilteredBaseListsOtherViews(t *testing.T) {
+	tests := []struct {
+		name   string
+		model  Model
+		shown  []string
+		hidden []string
+	}{
+		{
+			"subscriptions",
+			Model{Mode: ModeList, View: ViewSubscriptions, Filter: "go",
+				Subscriptions: []store.Subscription{
+					{Name: "Go Channel", URL: "https://youtube.com/@go"},
+					{Name: "Rust Channel", URL: "https://youtube.com/@rust"},
+				}},
+			[]string{"Go Channel"}, []string{"Rust Channel"},
+		},
+		{
+			"playlists",
+			Model{Mode: ModeList, View: ViewPlaylists, Filter: "watch",
+				Playlists: []store.Playlist{
+					{Title: "Watch Later", Channel: "YT"},
+					{Title: "Favorites", Channel: "YT"},
+				}},
+			[]string{"Watch Later"}, []string{"Favorites"},
+		},
+		{
+			"locals",
+			Model{Mode: ModeList, View: ViewLocals, Filter: "media",
+				Locals: []store.Local{
+					{Name: "media", Path: "/media"},
+					{Name: "music", Path: "/music"},
+				}},
+			[]string{"media"}, []string{"/music"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := View(tt.model)
+			assertContains(t, out, tt.shown)
+			for _, hidden := range tt.hidden {
+				if strings.Contains(out, hidden) {
+					t.Errorf("filtered view rendered non-matching row %q:\n%s", hidden, out)
+				}
+			}
+		})
+	}
+}
+
+func TestViewFilteredVideosRendersOnlyMatchingRows(t *testing.T) {
+	m := Model{
+		Mode:     ModeVideos,
+		Filter:   "go",
+		Selected: 1,
+		Videos: []source.Video{
+			{ID: "v1", Title: "Go Basics", Duration: intPtr(60), Views: intPtr(10)},
+			{ID: "v2", Title: "Rust Deep Dive"},
+			{ID: "v3", Title: "Advanced Go", Duration: intPtr(120), Views: intPtr(20)},
+		},
+	}
+	out := View(m)
+	assertContains(t, out, []string{"Go Basics", "Advanced Go"})
+	if strings.Contains(out, "Rust Deep Dive") {
+		t.Errorf("filtered videos rendered non-matching row:\n%s", out)
+	}
+	var marked string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "▶") {
+			marked = line
+		}
+	}
+	if !strings.Contains(marked, "Advanced Go") {
+		t.Errorf("selected row = %q, want the second visible row %q:\n%s", marked, "Advanced Go", out)
+	}
+}
+
+func TestViewFilteredStreamsAndLocalRows(t *testing.T) {
+	streams := Model{
+		Mode:     ModeVideos,
+		VideoTab: source.TabStreams,
+		Filter:   "live",
+		Videos: []source.Video{
+			{ID: "s1", Title: "Live Now", Live: source.Live},
+			{ID: "s2", Title: "Past Stream", Live: source.Ended},
+		},
+	}
+	out := View(streams)
+	assertContains(t, out, []string{"Live Now"})
+	if strings.Contains(out, "Past Stream") {
+		t.Errorf("filtered streams rendered non-matching row:\n%s", out)
+	}
+
+	local := Model{
+		Mode:      ModeVideos,
+		View:      ViewLocals,
+		Filter:    "mp4",
+		LocalPath: strPtr("/media"),
+		LocalRows: []source.LocalEntry{
+			{Name: "clip.mp4", Path: "/media/clip.mp4"},
+			{Name: "song.mp3", Path: "/media/song.mp3"},
+		},
+	}
+	out = View(local)
+	assertContains(t, out, []string{"clip.mp4"})
+	if strings.Contains(out, "song.mp3") {
+		t.Errorf("filtered local folder rendered non-matching row:\n%s", out)
+	}
+}
+
+func TestViewChannelPlaylistsRendersNarrowedRows(t *testing.T) {
+	m := Model{
+		Mode: ModeChannelPlaylists,
+		ChannelPlaylists: []source.PlaylistContainer{
+			{ID: "PL1", Title: "Go Guides", URL: "https://youtube.com/playlist?list=PL1"},
+			{ID: "PL2", Title: "Rust Guides", URL: "https://youtube.com/playlist?list=PL2"},
+		},
+		ChannelPlaylistFilter:   "go",
+		ChannelPlaylistSelected: 0,
+	}
+	out := View(m)
+	assertContains(t, out, []string{"Playlist", "Go Guides"})
+	if strings.Contains(out, "Rust Guides") {
+		t.Errorf("filtered channel playlists rendered non-matching row:\n%s", out)
+	}
+	if strings.Contains(out, "Title") {
+		t.Errorf("channel playlists rendered a non-playlist table:\n%s", out)
+	}
+
+	// Without a filter, all containers render and the container cursor marks.
+	m.ChannelPlaylistFilter = ""
+	m.ChannelPlaylistSelected = 1
+	out = View(m)
+	assertContains(t, out, []string{"Go Guides", "Rust Guides"})
+	var marked string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "▶") {
+			marked = line
+		}
+	}
+	if !strings.Contains(marked, "Rust Guides") {
+		t.Errorf("selected row = %q, want Rust Guides:\n%s", marked, out)
+	}
+}
+
+func TestViewChannelPlaylistsLoadingShowsHint(t *testing.T) {
+	m := Model{Mode: ModeChannelPlaylistsLoading, ChannelPlaylistChannelName: strPtr("Go Channel")}
+	assertContains(t, View(m), []string{"Loading playlists from Go Channel..."})
+}
+
 func TestViewEmptyListShowsHint(t *testing.T) {
 	m := Model{Mode: ModeList, View: ViewBookmarks}
 	assertContains(t, View(m), []string{"No bookmarks yet"})

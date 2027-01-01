@@ -420,6 +420,37 @@ func TestCleanup(t *testing.T) {
 	}
 }
 
+func TestDownloadCleanupRemovesTempDir(t *testing.T) {
+	runner := &fakeCaptionRunner{
+		onCreate: func(args []string) {
+			base := argValue(args, "-o")
+			if base == "" {
+				return
+			}
+			_ = os.WriteFile(base+".en.vtt", []byte("WEBVTT\n"), 0o644)
+		},
+	}
+	c := NewCaptions(runner, config.DefaultSettings())
+
+	path, err := c.Download(context.Background(), "https://youtu.be/x", Track{Kind: TrackManual, Key: "en"})
+	if err != nil {
+		t.Fatalf("Download returned error: %v", err)
+	}
+	dir := filepath.Dir(path)
+	if !filepath.IsAbs(dir) {
+		t.Fatalf("Download path %q has no absolute dir", path)
+	}
+	if err := Cleanup(path); err != nil {
+		t.Fatalf("Cleanup returned error: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("Cleanup left the file: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("Cleanup left the temp directory %s: %v", dir, err)
+	}
+}
+
 // argValue returns the value following flag in args, or "" when absent.
 func argValue(args []string, flag string) string {
 	for i, a := range args {

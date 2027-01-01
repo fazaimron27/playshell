@@ -184,40 +184,80 @@ func body(m Model) string {
 		return historyBody(page)
 	case page.Mode == ModeHelp:
 		return helpBody()
+	case page.Mode == ModeChannelPlaylistsLoading:
+		return channelPlaylistsLoadingBody(page)
+	case page.Mode == ModeChannelPlaylists || page.Mode == ModeChannelPlaylistsFilter:
+		return channelPlaylistsBody(page)
 	default:
 		return baseBody(page)
 	}
 }
 
-// baseBody renders the four base lists. Columns mirror playmark's body/1:
-// bookmarks Title/Channel, subscriptions Channel/URL, playlists
+// channelPlaylistsLoadingBody renders the channel playlist container while it
+// loads, naming the channel when known (playmark's
+// channel_playlists_loading_body/1).
+func channelPlaylistsLoadingBody(m Model) string {
+	name := ""
+	if m.ChannelPlaylistChannelName != nil {
+		name = *m.ChannelPlaylistChannelName
+	}
+	if name == "" {
+		return warnStyle.Render("Loading playlists...")
+	}
+	return warnStyle.Render("Loading playlists from " + name + "...")
+}
+
+// channelPlaylistsBody renders the channel's non-playable playlist containers,
+// narrowed by the container level's own filter term and marked with its own
+// cursor — mirroring playmark's channel_playlists_body/1 (one Playlist column).
+func channelPlaylistsBody(m Model) string {
+	playlists := visibleChannelPlaylists(m)
+	rows := make([][]string, 0, len(playlists))
+	for _, c := range playlists {
+		rows = append(rows, []string{c.Title})
+	}
+	empty := "No playlists found for this channel."
+	if m.ChannelPlaylistFilter != "" {
+		empty = `No matches for "` + m.ChannelPlaylistFilter + `".`
+	}
+	return table([]string{"Playlist"}, rows, []int{60}, m.ChannelPlaylistSelected, empty)
+}
+
+// baseBody renders the four base lists, each narrowed by the active filter
+// term so the rows shown are exactly the rows the cursor and actions resolve
+// (visibleListWith / playmark's Filter.visible). Columns mirror playmark's
+// body/1: bookmarks Title/Channel, subscriptions Channel/URL, playlists
 // Playlist/Channel, locals Name/Directory.
 func baseBody(m Model) string {
 	switch m.View {
 	case ViewBookmarks:
-		rows := make([][]string, 0, len(m.Bookmarks))
-		for _, b := range m.Bookmarks {
+		bookmarks := narrow(m.Bookmarks, m.Filter, bookmarkFields())
+		rows := make([][]string, 0, len(bookmarks))
+		for _, b := range bookmarks {
 			rows = append(rows, []string{b.Title, b.Channel})
 		}
 		return table([]string{"Title", "Channel"}, rows, []int{48, 28}, m.Selected,
 			`No bookmarks yet. Press "a" to add one.`)
 	case ViewSubscriptions:
-		rows := make([][]string, 0, len(m.Subscriptions))
-		for _, s := range m.Subscriptions {
+		subscriptions := narrow(m.Subscriptions, m.Filter, subscriptionFields())
+		rows := make([][]string, 0, len(subscriptions))
+		for _, s := range subscriptions {
 			rows = append(rows, []string{s.Name, s.URL})
 		}
 		return table([]string{"Channel", "URL"}, rows, []int{28, 48}, m.Selected,
 			`No subscriptions yet. Press "a" to add a channel.`)
 	case ViewPlaylists:
-		rows := make([][]string, 0, len(m.Playlists))
-		for _, p := range m.Playlists {
+		playlists := narrow(m.Playlists, m.Filter, playlistFields())
+		rows := make([][]string, 0, len(playlists))
+		for _, p := range playlists {
 			rows = append(rows, []string{p.Title, p.Channel})
 		}
 		return table([]string{"Playlist", "Channel"}, rows, []int{36, 40}, m.Selected,
 			`No playlists yet. Press "a" to add a YouTube playlist.`)
 	case ViewLocals:
-		rows := make([][]string, 0, len(m.Locals))
-		for _, l := range m.Locals {
+		locals := narrow(m.Locals, m.Filter, localFields())
+		rows := make([][]string, 0, len(locals))
+		for _, l := range locals {
 			rows = append(rows, []string{l.Name, l.Path})
 		}
 		return table([]string{"Name", "Directory"}, rows, []int{28, 48}, m.Selected,
@@ -230,26 +270,33 @@ func baseBody(m Model) string {
 // videosBody renders the videos listing in one of three layouts, mirroring
 // playmark's body/1 videos branch: local folders expose Name/Type, the
 // Streams tab badges each row's live status, and every other source list
-// carries the Duration/Views columns.
+// carries the Duration/Views columns. Rows are narrowed by the active filter
+// term, matching visibleListWith (local entries match their file name; videos
+// match their title) so the cursor and rendering never diverge.
 func videosBody(m Model) string {
 	switch {
 	case m.View == ViewLocals:
-		rows := make([][]string, 0, len(m.LocalRows))
-		for _, e := range m.LocalRows {
+		localRows := narrow(m.LocalRows, m.Filter, []func(source.LocalEntry) string{
+			func(e source.LocalEntry) string { return e.Name },
+		})
+		rows := make([][]string, 0, len(localRows))
+		for _, e := range localRows {
 			rows = append(rows, []string{e.Name, localEntryType(e)})
 		}
 		return table([]string{"Name", "Type"}, rows, []int{60, 10}, m.Selected,
 			"No media files or folders in this directory.")
 	case m.VideoTab == source.TabStreams:
-		rows := make([][]string, 0, len(m.Videos))
-		for _, v := range m.Videos {
+		videos := narrow(m.Videos, m.Filter, videoFields())
+		rows := make([][]string, 0, len(videos))
+		for _, v := range videos {
 			rows = append(rows, []string{v.Title, liveBadge(v.Live)})
 		}
 		return table([]string{"Title", "Status"}, rows, []int{66, 8}, m.Selected,
 			"No streams in this channel.")
 	default:
-		rows := make([][]string, 0, len(m.Videos))
-		for _, v := range m.Videos {
+		videos := narrow(m.Videos, m.Filter, videoFields())
+		rows := make([][]string, 0, len(videos))
+		for _, v := range videos {
 			rows = append(rows, videoRow(v))
 		}
 		return table([]string{"Title", "Duration", "Views"}, rows, []int{58, 8, 8}, m.Selected,

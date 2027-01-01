@@ -119,12 +119,23 @@ func Chapters(probe Probe) int {
 	return len(probe.Chapters)
 }
 
-// Cleanup deletes a downloaded caption file. An empty path is a no-op.
+// captionDirPrefix names the per-download temp directory Download creates.
+const captionDirPrefix = "playshell-sub-"
+
+// Cleanup deletes a downloaded caption file, and the per-download temp
+// directory when the file lives in one we created. An empty path is a no-op.
 func Cleanup(path string) error {
 	if path == "" {
 		return nil
 	}
-	return os.Remove(path)
+	err := os.Remove(path)
+	dir := filepath.Dir(path)
+	if filepath.Base(dir) != "" && strings.HasPrefix(filepath.Base(dir), captionDirPrefix) {
+		// Remove the (now empty) temp dir too; a failure here is not the
+		// file's cleanup failing.
+		_ = os.Remove(dir)
+	}
+	return err
 }
 
 // captionRunner executes yt-dlp and returns its combined output, so the
@@ -213,7 +224,7 @@ func (c *Captions) Probe(ctx context.Context, url string) (Probe, error) {
 // returned as an error — callers treat captions as best-effort and play on
 // without them.
 func (c *Captions) Download(ctx context.Context, url string, track Track) (string, error) {
-	dir, err := os.MkdirTemp("", "playshell-sub-")
+	dir, err := os.MkdirTemp("", captionDirPrefix)
 	if err != nil {
 		return "", fmt.Errorf("caption download failed: %w", err)
 	}
