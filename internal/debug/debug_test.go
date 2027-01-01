@@ -417,7 +417,17 @@ func TestProbeURLRangedRequestIsBounded(t *testing.T) {
 		defer doneOnce.Do(func() { close(handlerDone) })
 		w.WriteHeader(http.StatusOK)
 		chunk := make([]byte, 4096)
-		for i := 0; i < 1024; i++ { // 4 MB
+		// 64 MB per request: far more than kernel socket buffers can absorb,
+		// so a probe that stopped reading makes the next write fail (or the
+		// request context end) well before the whole body is written. The
+		// probe issues two requests (ranged probe + playlist sniff), which is
+		// why the bound is checked against the total, not 4 MB.
+		for i := 0; i < 16384; i++ {
+			select {
+			case <-r.Context().Done():
+				return
+			default:
+			}
 			n, err := w.Write(chunk)
 			written.Add(int64(n))
 			if err != nil {
@@ -442,7 +452,7 @@ func TestProbeURLRangedRequestIsBounded(t *testing.T) {
 		t.Errorf("probe.Segments = %v, want nil", probe.Segments)
 	}
 	<-handlerDone
-	if got := written.Load(); got >= 4<<20 {
+	if got := written.Load(); got >= 64<<20 {
 		t.Errorf("server wrote %d bytes; the probe should stop reading early", got)
 	}
 }
