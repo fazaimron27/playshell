@@ -80,3 +80,20 @@ func TestLocalDelete(t *testing.T) {
 		t.Errorf("List after Delete returned %d locals, want 0", len(got))
 	}
 }
+
+func TestLocalListNewestFirst(t *testing.T) {
+	s := newTestLocalStore(t)
+	if _, err := s.Add("/media/one", "one"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if _, err := s.Add("/media/two", "two"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	got, err := s.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 2 || got[0].Name != "two" || got[1].Name != "one" {
+		t.Errorf("List = %+v, want newest (two) first", got)
+	}
+}

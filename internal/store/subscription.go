@@ -25,11 +25,12 @@ func NewSubscriptionStore(db *sqlx.DB) *SubscriptionStore {
 	return &SubscriptionStore{db: db}
 }
 
-// List returns every subscription in insertion order.
+// List returns every subscription ordered by channel name, ascending
+// (playmark's Subscriptions.list_subscriptions/1).
 func (s *SubscriptionStore) List() ([]Subscription, error) {
 	var subscriptions []Subscription
 	if err := s.db.Select(&subscriptions,
-		`SELECT id, url, name FROM subscriptions ORDER BY inserted_at, id`); err != nil {
+		`SELECT id, url, name FROM subscriptions ORDER BY name ASC, id ASC`); err != nil {
 		return nil, fmt.Errorf("list subscriptions: %w", err)
 	}
 	return subscriptions, nil

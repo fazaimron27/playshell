@@ -25,11 +25,11 @@ func NewLocalStore(db *sqlx.DB) *LocalStore {
 	return &LocalStore{db: db}
 }
 
-// List returns every local in insertion order.
+// List returns every local newest first (playmark's Locals.list_locals/1).
 func (s *LocalStore) List() ([]Local, error) {
 	var locals []Local
 	if err := s.db.Select(&locals,
-		`SELECT id, path, name FROM locals ORDER BY inserted_at, id`); err != nil {
+		`SELECT id, path, name FROM locals ORDER BY inserted_at DESC, id DESC`); err != nil {
 		return nil, fmt.Errorf("list locals: %w", err)
 	}
 	return locals, nil

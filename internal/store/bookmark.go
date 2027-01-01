@@ -25,11 +25,11 @@ func NewBookmarkStore(db *sqlx.DB) *BookmarkStore {
 	return &BookmarkStore{db: db}
 }
 
-// List returns every bookmark in insertion order.
+// List returns every bookmark newest first (playmark's Bookmarks.list_bookmarks/1).
 func (s *BookmarkStore) List() ([]Bookmark, error) {
 	var bookmarks []Bookmark
 	if err := s.db.Select(&bookmarks,
-		`SELECT id, url, title, channel FROM bookmarks ORDER BY inserted_at, id`); err != nil {
+		`SELECT id, url, title, channel FROM bookmarks ORDER BY inserted_at DESC, id DESC`); err != nil {
 		return nil, fmt.Errorf("list bookmarks: %w", err)
 	}
 	return bookmarks, nil

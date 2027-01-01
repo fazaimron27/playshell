@@ -79,3 +79,23 @@ func TestSubscriptionDelete(t *testing.T) {
 		t.Errorf("List after Delete returned %d subscriptions, want 0", len(got))
 	}
 }
+
+func TestSubscriptionListSortedByNameAscending(t *testing.T) {
+	s := newTestSubscriptionStore(t)
+	if _, err := s.Add("https://www.youtube.com/channel/UCzeta", "Zeta"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if _, err := s.Add("https://www.youtube.com/channel/UCalpha", "Alpha"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if _, err := s.Add("https://www.youtube.com/channel/UCmiddle", "Middle"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	got, err := s.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 3 || got[0].Name != "Alpha" || got[1].Name != "Middle" || got[2].Name != "Zeta" {
+		t.Errorf("List = %+v, want Alpha, Middle, Zeta", got)
+	}
+}

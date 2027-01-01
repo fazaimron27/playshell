@@ -83,3 +83,20 @@ func TestBookmarkDelete(t *testing.T) {
 		t.Errorf("List after Delete returned %d bookmarks, want 0", len(got))
 	}
 }
+
+func TestBookmarkListNewestFirst(t *testing.T) {
+	s := newTestBookmarkStore(t)
+	if _, err := s.Add("https://youtu.be/first", "First", "Ch"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if _, err := s.Add("https://youtu.be/second", "Second", "Ch"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	got, err := s.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 2 || got[0].Title != "Second" || got[1].Title != "First" {
+		t.Errorf("List = %+v, want newest (Second) first", got)
+	}
+}

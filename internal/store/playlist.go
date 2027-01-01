@@ -27,11 +27,11 @@ func NewPlaylistStore(db *sqlx.DB) *PlaylistStore {
 	return &PlaylistStore{db: db}
 }
 
-// List returns every playlist in insertion order.
+// List returns every playlist newest first (playmark's Playlists.list_playlists/1).
 func (s *PlaylistStore) List() ([]Playlist, error) {
 	var playlists []Playlist
 	if err := s.db.Select(&playlists,
-		`SELECT id, url, title, channel FROM playlists ORDER BY inserted_at, id`); err != nil {
+		`SELECT id, url, title, channel FROM playlists ORDER BY inserted_at DESC, id DESC`); err != nil {
 		return nil, fmt.Errorf("list playlists: %w", err)
 	}
 	return playlists, nil

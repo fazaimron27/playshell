@@ -83,3 +83,20 @@ func TestPlaylistDelete(t *testing.T) {
 		t.Errorf("List after Delete returned %d playlists, want 0", len(got))
 	}
 }
+
+func TestPlaylistListNewestFirst(t *testing.T) {
+	s := newTestPlaylistStore(t)
+	if _, err := s.Add("https://www.youtube.com/playlist?list=PLone", "One", "Ch"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if _, err := s.Add("https://www.youtube.com/playlist?list=PLtwo", "Two", "Ch"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	got, err := s.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 2 || got[0].Title != "Two" || got[1].Title != "One" {
+		t.Errorf("List = %+v, want newest (Two) first", got)
+	}
+}
