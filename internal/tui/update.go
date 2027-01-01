@@ -238,7 +238,7 @@ func (m Model) commitChannelResult(msg channelResult) (Model, tea.Cmd) {
 		return m, nil
 	}
 	if msg.Err != nil {
-		return setStatus(m, "Could not load channel listings: "+msg.Err.Error())
+		return m.commitChannelError(msg.Err)
 	}
 
 	if msg.Playlists != nil {
@@ -292,6 +292,46 @@ func (m Model) commitChannelResult(msg channelResult) (Model, tea.Cmd) {
 		return setStatus(m, countWithLabel(msg.Videos, "stream", "streams")+" from "+name)
 	}
 	return setStatus(m, countWithLabel(msg.Videos, "video", "")+" from "+name)
+}
+
+// commitChannelError handles a failed channel-tab or channel-playlists load:
+// it clears the request ref(s), restores the mode the load was opened over,
+// and reports the failure. Mirrors playmark's tui.ex error clauses: a
+// playlists load returns to channel_playlists_return ("Could not load
+// playlists: ..."); a videos load returns to channel_playlists when that was
+// where it came from, keeps an already-open videos listing, and otherwise
+// falls back to the list ("Could not load videos/streams: ...").
+func (m Model) commitChannelError(err error) (Model, tea.Cmd) {
+	label := "videos"
+	if m.VideoTab == source.TabStreams {
+		label = "streams"
+	}
+	m.ChannelRequestRef = ""
+
+	if m.Mode == ModeChannelPlaylistsLoading {
+		m.ChannelPlaylistsRequestRef = ""
+		ret := m.ChannelPlaylistsReturn
+		if ret == "" {
+			ret = m.LoadingReturn
+		}
+		if ret == "" {
+			ret = ModeList
+		}
+		m.Mode = ret
+		return setStatus(m, "Could not load playlists: "+err.Error())
+	}
+
+	switch {
+	case m.LoadingReturn == ModeChannelPlaylists:
+		m.Mode = ModeChannelPlaylists
+	case m.ChannelURL != nil && len(m.Videos) > 0:
+		m.Mode = ModeVideos
+	case m.LoadingReturn != "" && m.LoadingReturn != ModeLoading:
+		m.Mode = m.LoadingReturn
+	default:
+		m.Mode = ModeList
+	}
+	return setStatus(m, "Could not load "+label+": "+err.Error())
 }
 
 // commitPlaylistResult folds a playlist's entries — a saved playlist opened

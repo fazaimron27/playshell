@@ -120,10 +120,11 @@ func (f *recordingLocalFiles) Delete(ctx context.Context, dir, name string) erro
 }
 
 type recordingChannel struct {
-	videos    []source.Video
-	playlists []source.PlaylistContainer
-	listErr   error
-	lastTab   source.Tab
+	videos       []source.Video
+	playlists    []source.PlaylistContainer
+	listErr      error
+	playlistsErr error
+	lastTab      source.Tab
 }
 
 func (f *recordingChannel) ListVideos(ctx context.Context, channelURL string, tab source.Tab) ([]source.Video, error) {
@@ -131,7 +132,7 @@ func (f *recordingChannel) ListVideos(ctx context.Context, channelURL string, ta
 	return f.videos, f.listErr
 }
 func (f *recordingChannel) ListPlaylists(ctx context.Context, channelURL string) ([]source.PlaylistContainer, error) {
-	return f.playlists, nil
+	return f.playlists, f.playlistsErr
 }
 
 type recordingYouTubePlaylist struct {
