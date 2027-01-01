@@ -213,3 +213,48 @@ func TestFfplayPlayLocal(t *testing.T) {
 		t.Errorf("stages = %v, want just playing for a local file", stages)
 	}
 }
+
+func TestFfplayPlayDoesNotKillProcessOnCancel(t *testing.T) {
+	var launchedCtx context.Context
+	f := &Ffplay{
+		resolve: func(_ context.Context, _ string, _ Opts) ([]string, error) {
+			return []string{"https://first.example.com/stream.m4v"}, nil
+		},
+		launcher: func(ctx context.Context, _ []string) error {
+			launchedCtx = ctx
+			return nil
+		},
+	}
+	playCtx, cancel := context.WithCancel(context.Background())
+	if _, err := f.Play(playCtx, "https://youtu.be/x", Opts{Progress: func(Event) {}}); err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+	if launchedCtx == nil {
+		t.Fatal("launcher was not called")
+	}
+	cancel()
+	if err := launchedCtx.Err(); err != nil {
+		t.Errorf("launcher ctx cancelled with the play ctx (%v); want the process to survive cancellation", err)
+	}
+}
+
+func TestFfplayPlayAlreadyCancelledDoesNotLaunch(t *testing.T) {
+	f := &Ffplay{
+		resolve: func(_ context.Context, _ string, _ Opts) ([]string, error) {
+			return []string{"https://first.example.com/stream.m4v"}, nil
+		},
+		launcher: func(context.Context, []string) error {
+			t.Error("launcher ran for an already-cancelled play")
+			return nil
+		},
+	}
+	playCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err := f.Play(playCtx, "https://youtu.be/x", Opts{Progress: func(Event) {}})
+	if err != nil {
+		t.Fatalf("Play: %v", err)
+	}
+	if res.Reason != ReasonStopped {
+		t.Errorf("Reason = %q, want %q", res.Reason, ReasonStopped)
+	}
+}

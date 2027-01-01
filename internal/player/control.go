@@ -52,13 +52,15 @@ var endpointSeq int64
 // socket for mpv, an ephemeral loopback TCP port for VLC), throttles position
 // checkpoints, reports controllability, and classifies how playback ended.
 //
-// Exactly one controllability event is reported through the progress
-// callback: ControlReady once the socket is up (a quit can be delivered from
-// this point), or ControlNone when the connect deadline passed, the player
-// exited before connecting, or an established socket dropped. That report —
-// not the playing stage — is what tells the UI a quit can be delivered,
-// because both backends report the playing stage before Control opens the
-// port.
+// A controllability event is reported through the progress callback:
+// ControlReady once the socket is up (a quit can be delivered from this
+// point), or ControlNone when the connect deadline passed or the player exited
+// before connecting. An established socket that later drops is a lost
+// connection, not a second controllability transition, so at most one Ready
+// and one None can arrive per play (Ready then None on a later drop). That
+// report — not the playing stage — is what tells the UI a quit can be
+// delivered, because both backends report the playing stage before Control
+// opens the port.
 type Control struct {
 	kind       Kind
 	executable string

@@ -75,10 +75,20 @@ func (f *Ffplay) Play(ctx context.Context, url string, opts Opts) (Result, error
 		return Result{Reason: ReasonUnknown}, fmt.Errorf("stream resolution failed: yt-dlp returned no stream URL")
 	}
 
+	if ctx.Err() != nil {
+		// The play was cancelled before the player launched: return without
+		// flashing a window open and shut, mirroring Control.Run's pre-launch
+		// check.
+		return Result{Reason: ReasonStopped}, nil
+	}
 	opts.Progress(Event{Kind: EventStage, Stage: StagePlaying})
 	// ffplay takes a single input: the muxed format yields one URL, and any
 	// extras are ignored (no --input-slave equivalent to recombine them).
-	if err := f.launcher(ctx, ffplayPlayArgs(urls[0], opts)); err != nil {
+	// Like Control.Run, the process is launched on a context that is NOT the
+	// play's ctx: ffplay has no control socket, so cancelling the play cannot
+	// ask it to quit, and letting exec.CommandContext SIGKILL it would surface
+	// a cancelled play as "signal: killed" instead of stopping cleanly.
+	if err := f.launcher(context.WithoutCancel(ctx), ffplayPlayArgs(urls[0], opts)); err != nil {
 		return Result{Reason: ReasonUnknown}, err
 	}
 	// End-reason classification (completed vs stopped) belongs to the control
@@ -90,8 +100,11 @@ func (f *Ffplay) Play(ctx context.Context, url string, opts Opts) (Result, error
 // the same arg builder serves both paths, as ffplay's player args are
 // identical for a stream URL and a local file.
 func (f *Ffplay) PlayLocal(ctx context.Context, path string, opts Opts) (Result, error) {
+	if ctx.Err() != nil {
+		return Result{Reason: ReasonStopped}, nil
+	}
 	opts.Progress(Event{Kind: EventStage, Stage: StagePlaying})
-	if err := f.launcher(ctx, ffplayPlayArgs(path, opts)); err != nil {
+	if err := f.launcher(context.WithoutCancel(ctx), ffplayPlayArgs(path, opts)); err != nil {
 		return Result{Reason: ReasonUnknown}, err
 	}
 	return Result{Reason: ReasonUnknown}, nil

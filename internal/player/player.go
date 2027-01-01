@@ -45,9 +45,13 @@ type EventKind int
 const (
 	// EventStage carries a playback stage name in Stage.
 	EventStage EventKind = iota
-	// EventPosition carries the current playhead in PositionMs.
+	// EventPosition carries the current playhead in PositionMs. Reserved:
+	// Control currently reports the playhead through EventCheckpoint only, so
+	// nothing emits this yet.
 	EventPosition
-	// EventDuration carries the runtime in DurationMs.
+	// EventDuration carries the runtime in DurationMs. Reserved: Control
+	// currently reports the runtime through EventCheckpoint only, so nothing
+	// emits this yet.
 	EventDuration
 	// EventCheckpoint carries a resume checkpoint to persist (PositionMs and
 	// DurationMs both set).
@@ -58,7 +62,8 @@ const (
 	// on actual transitions, never for the state playback is already in.
 	EventPaused
 	// EventControl carries controllability in Control (ControlReady or
-	// ControlNone). Exactly one arrives per controllable play.
+	// ControlNone). At most one Ready arrives per controllable play, and None
+	// when the socket never connected or an established one later dropped.
 	EventControl
 	// EventChapters carries the video's chapter count in Chapters, reported
 	// from the same metadata probe that selects a caption track.
