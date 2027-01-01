@@ -725,30 +725,13 @@ func enqueueSelected(m Model, next bool) (Model, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
+	if m.View == ViewLocals && row.IsDir {
+		// A local directory is not a media file: refuse with playmark's wording.
+		return setStatus(m, "Only media files can be queued")
+	}
 	local := m.View == ViewLocals
 	item := playItem{Title: row.Title, URL: row.URL, Local: local, Author: itemAuthor(row.Value)}
-	qi := store.QueueItem{
-		Title:  item.Title,
-		URL:    item.URL,
-		Author: item.Author,
-		Local:  item.Local,
-	}
-
-	var err error
-	if next {
-		_, err = m.Deps.Queue.EnqueueNext(qi)
-	} else {
-		_, err = m.Deps.Queue.Enqueue(qi)
-	}
-	if err != nil {
-		return setStatus(m, "Could not queue: "+err.Error())
-	}
-	queue, err := m.Deps.Queue.List()
-	if err != nil {
-		return setStatus(m, "Could not reload queue: "+err.Error())
-	}
-	m.Queue = queue
-	return setStatus(m, "Queued "+item.Title)
+	return enqueueVideoRow(m, item, next)
 }
 
 // confirmDeleteLocalFile stages the local-file delete. A folder row is
@@ -783,8 +766,9 @@ func refreshLocalEntries(m Model) (Model, tea.Cmd) {
 	}
 	// The frame's filter and cursor ride on the pending request: the re-read
 	// commit restores them (the ordinary localResult path has no per-request
-	// slot, so the pending state lives in the model).
-	m.PendingRefresh = &localRefresh{Cursor: m.Selected, Filter: m.Filter}
+	// slot, so the pending state lives in the model). Refresh marks it so the
+	// commit status carries playmark's "Refreshed: " prefix.
+	m.PendingRefresh = &localRefresh{Cursor: m.Selected, Filter: m.Filter, Refresh: true}
 
 	ref := newRef()
 	m.LocalRequestRef = ref
@@ -811,6 +795,7 @@ type localRefresh struct {
 	Filter     string
 	Delete     bool
 	DeleteName string
+	Refresh    bool
 }
 
 // --- filter mode ---------------------------------------------------------------------
@@ -1159,7 +1144,11 @@ func enqueueVideoRow(m Model, item playItem, next bool) (Model, tea.Cmd) {
 		return setStatus(m, "Could not reload queue: "+err.Error())
 	}
 	m.Queue = queue
-	return setStatus(m, "Queued "+item.Title)
+	label := "Queued"
+	if next {
+		label = "Playing next"
+	}
+	return setStatus(m, label+": "+item.Title)
 }
 
 // rowItem is the source-agnostic row the browse core reads: the id the

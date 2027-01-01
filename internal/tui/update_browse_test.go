@@ -359,3 +359,66 @@ func TestListEnqueueOnlyOnBookmarks(t *testing.T) {
 		}
 	}
 }
+
+func TestEnqueueStatusWordingAndLocalDirectoryRefusal(t *testing.T) {
+	q := &fakeQueueStore{}
+	m := browseModel(t, Deps{
+		Bookmarks: fakeBookmarkStore{bookmarks: []store.Bookmark{
+			{ID: 1, URL: "u1", Title: "A"},
+			{ID: 2, URL: "u2", Title: "B"},
+		}},
+		Queue: q,
+	})
+	m, _ = m.Update(key("e"))
+	if statusText(m) != "Queued: A" {
+		t.Errorf("status after e = %q, want %q", statusText(m), "Queued: A")
+	}
+	m.Selected = 1
+	m, _ = m.Update(key("n"))
+	if statusText(m) != "Playing next: B" {
+		t.Errorf("status after n = %q, want %q", statusText(m), "Playing next: B")
+	}
+
+	// A local folder row is a directory: e/n is refused, not queued.
+	lf := &recordingLocalFiles{entries: []source.LocalEntry{{Name: "Sub", Path: "/media/Sub", IsDir: true}}}
+	deps := smokeDeps()
+	deps.LocalFiles = lf
+	deps.Queue = &fakeQueueStore{}
+	m2 := browseModel(t, deps)
+	m2.View = ViewLocals
+	m2.Mode = ModeVideos
+	m2.LocalPath = strPtr("/media")
+	m2.LocalRootName = strPtr("media")
+	m2.LocalRows = []source.LocalEntry{{Name: "Sub", Path: "/media/Sub", IsDir: true}}
+	for _, k := range []string{"e", "n"} {
+		m3, cmd := m2.Update(key(k))
+		if cmd == nil {
+			t.Fatalf("%s on a local folder returned nil cmd", k)
+		}
+		if statusText(m3) != "Only media files can be queued" {
+			t.Errorf("%s on a local folder: status = %q, want refusal", k, statusText(m3))
+		}
+		if len(m3.Queue) != 0 {
+			t.Errorf("%s on a local folder queued something: %+v", k, m3.Queue)
+		}
+	}
+}
+
+func TestRefreshLocalStatusHasRefreshedPrefix(t *testing.T) {
+	lf := &recordingLocalFiles{entries: []source.LocalEntry{{Name: "a.mp4", Path: "/media/a.mp4"}}}
+	deps := smokeDeps()
+	deps.LocalFiles = lf
+	m := browseModel(t, deps)
+	m.View = ViewLocals
+	m.Mode = ModeVideos
+	m.LocalPath = strPtr("/media")
+	m.LocalRootName = strPtr("media")
+	m.LocalRows = []source.LocalEntry{{Name: "old.mp4", Path: "/media/old.mp4"}}
+
+	m, cmd := m.Update(key("r"))
+	msg := runCmd(t, cmd).(localResult)
+	m, _ = m.Update(msg)
+	if statusText(m) != "Refreshed: 1 file in media" {
+		t.Errorf("status after r = %q, want %q", statusText(m), "Refreshed: 1 file in media")
+	}
+}
