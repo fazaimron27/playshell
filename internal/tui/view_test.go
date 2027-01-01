@@ -12,6 +12,7 @@ import (
 
 	"github.com/fazaimron27/playshell/internal/source"
 	"github.com/fazaimron27/playshell/internal/store"
+	"github.com/mattn/go-runewidth"
 )
 
 // --- helpers ------------------------------------------------------------------
@@ -935,8 +936,8 @@ func TestViewFooterFitsTerminalWidth(t *testing.T) {
 				}
 			}
 			for _, line := range footerLines {
-				if w := len([]rune(line)); w > width {
-					t.Errorf("width %d mode %s: footer line is %d runes (overflows): %q", width, mode, w, line)
+				if w := runewidth.StringWidth(line); w > width {
+					t.Errorf("width %d mode %s: footer line is %d display columns (overflows): %q", width, mode, w, line)
 				}
 			}
 		}
@@ -964,6 +965,17 @@ func TestFooterBorderedCenteredAndColored(t *testing.T) {
 	out := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80})
 	if !strings.Contains(out, "╭") || !strings.Contains(out, "╯") {
 		t.Errorf("footer missing rounded border:\n%s", out)
+	}
+	// Footer text is centered: the line carrying it has visible padding on both
+	// sides inside the border.
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "q: quit") && strings.HasPrefix(strings.TrimSpace(line), "│") {
+			inner := strings.TrimPrefix(strings.TrimSuffix(line, "│"), "│")
+			idx := strings.Index(inner, "q: quit")
+			if idx < 4 || len(inner)-idx-len("q: quit") < 4 {
+				t.Errorf("footer text not centered: %q", line)
+			}
+		}
 	}
 	// Info status → green; error-looking status → red; both rendered in the footer.
 	ok := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Status: strPtr("Added a bookmark")})
@@ -1047,5 +1059,41 @@ func TestScaleWidthsZeroTotalIsIdentity(t *testing.T) {
 	got := scaleWidths([]int{0, 0}, 76)
 	if len(got) != 2 || got[0] != 0 || got[1] != 0 {
 		t.Errorf("scaleWidths([0 0], 76) = %v, want [0 0]", got)
+	}
+}
+
+func TestClipTo(t *testing.T) {
+	// runewidth.Truncate counts the ellipsis toward the limit, so a 3-char
+	// "..." leaves room for only 3 more display columns of text.
+	if got := clipTo("hello", 10); got != "hello" {
+		t.Errorf("clipTo short = %q, want %q", got, "hello")
+	}
+	if got := clipTo("hello world", 8); got != "hello..." {
+		t.Errorf("clipTo truncated = %q, want %q", got, "hello...")
+	}
+	// Wide runes are 2 columns each; width 6 leaves room for one 宽 plus the
+	// 3-column ellipsis.
+	if got := clipTo("宽宽宽宽", 6); got != "宽..." {
+		t.Errorf("clipTo wide runes = %q, want %q", got, "宽...")
+	}
+	if got := runewidth.StringWidth(clipTo("hello world", 8)); got != 8 {
+		t.Errorf("clipTo result width = %d, want 8", got)
+	}
+}
+
+func TestTailTo(t *testing.T) {
+	if got := tailTo("short", 10); got != "short" {
+		t.Errorf("tailTo short = %q, want %q", got, "short")
+	}
+	if got := tailTo("abcdefghij", 4); got != "ghij" {
+		t.Errorf("tailTo truncated = %q, want %q", got, "ghij")
+	}
+	// Wide runes: width 3 keeps exactly one 宽 (2 columns) before dropping
+	// the next (the third would exceed 3).
+	if got := tailTo("宽宽宽宽", 3); got != "宽" {
+		t.Errorf("tailTo wide runes = %q, want %q", got, "宽")
+	}
+	if got := runewidth.StringWidth(tailTo("abcdefghij", 4)); got != 4 {
+		t.Errorf("tailTo result width = %d, want 4", got)
 	}
 }

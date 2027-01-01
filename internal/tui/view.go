@@ -107,8 +107,10 @@ func View(m Model) string {
 func header(m Model) string {
 	title := "playshell — " + section(m)
 	width := effectiveWidth(m) - 2 // -2 for the border columns
-	if min := runewidth.StringWidth(title); width < min {
-		width = min
+	// The box is never narrower than its title: lipgloss would otherwise wrap
+	// the title onto several rows and the header would grow past 3 rows.
+	if titleWidth := runewidth.StringWidth(title); width < titleWidth {
+		width = titleWidth
 	}
 	return headerBoxStyle.Width(width).Render(title)
 }
