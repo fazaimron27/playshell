@@ -1054,6 +1054,7 @@ func TestVideosEscClearsFilterFirst(t *testing.T) {
 func TestRefreshLocalReReadsFolder(t *testing.T) {
 	lf := &recordingLocalFiles{entries: []source.LocalEntry{
 		{Name: "a.mp4", Path: "/media/a.mp4"},
+		{Name: "b.mp4", Path: "/media/b.mp4"},
 		{Name: "sub", Path: "/media/sub", IsDir: true},
 	}}
 	m := browseModel(t, Deps{LocalFiles: lf})
@@ -1064,7 +1065,9 @@ func TestRefreshLocalReReadsFolder(t *testing.T) {
 	m.LocalRoot = &root
 	m.LocalRootName = &rootName
 	m.LocalPath = &root
-	m.Filter = "keep"
+	// The filter narrows the rows to [a.mp4, b.mp4], so the restored cursor
+	// index 1 points at the second visible row.
+	m.Filter = "mp4"
 	m.Selected = 1
 	m.LocalRequestRef = "old"
 
@@ -1074,14 +1077,14 @@ func TestRefreshLocalReReadsFolder(t *testing.T) {
 	}
 	msg := runCmd(t, cmd).(localResult)
 	m, _ = m.Update(msg)
-	if m.Mode != ModeVideos || len(m.LocalRows) != 2 {
+	if m.Mode != ModeVideos || len(m.LocalRows) != 3 {
 		t.Errorf("after commit: mode=%v rows=%+v", m.Mode, m.LocalRows)
 	}
 	if m.Selected != 1 {
 		t.Errorf("Selected = %d, want the restored cursor 1", m.Selected)
 	}
-	if m.Filter != "keep" {
-		t.Errorf("Filter = %q, want keep", m.Filter)
+	if m.Filter != "mp4" {
+		t.Errorf("Filter = %q, want mp4", m.Filter)
 	}
 }
 

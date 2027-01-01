@@ -228,36 +228,38 @@ func TestLocalFileDeletePreservesFilterSelectionAndStack(t *testing.T) {
 	lf := &deletingLocalFiles{entries: []source.LocalEntry{
 		{Name: "a.mp4", Path: "/media/a.mp4"},
 		{Name: "ab.mp4", Path: "/media/ab.mp4"},
-		{Name: "b.mp4", Path: "/media/b.mp4"},
+		{Name: "ab2.mp4", Path: "/media/ab2.mp4"},
 	}}
 	m := localFolderModel(t, lf, "/media", "/media", lf.entries)
-	m.Filter = "mp4"
-	m.Selected = 1 // ab.mp4 among the filtered rows [a.mp4, ab.mp4, b.mp4]
+	// "ab" narrows the three rows to [ab.mp4, ab2.mp4] (natural order), so
+	// the filter is a real subset and the cursor index means something.
+	m.Filter = "ab"
+	m.Selected = 1 // ab2.mp4
 	m.LocalStack = []LocalSnapshot{{Path: "/parent", Rows: []source.LocalEntry{
 		{Name: "media", Path: "/media", IsDir: true},
 	}}}
 
 	m, _ = m.Update(key("d"))
-	if m.Confirm == nil || m.Confirm.Prompt != `Delete file "ab.mp4" from disk?` {
-		t.Fatalf("Confirm = %+v, want the ab.mp4 delete prompt", m.Confirm)
+	if m.Confirm == nil || m.Confirm.Prompt != `Delete file "ab2.mp4" from disk?` {
+		t.Fatalf("Confirm = %+v, want the ab2.mp4 delete prompt", m.Confirm)
 	}
 	m, cmd := m.Update(key("y"))
 	m, _ = m.Update(runCmd(t, cmd).(localResult))
 
-	if m.Filter != "mp4" {
-		t.Errorf("Filter = %q, want mp4 preserved across the re-read", m.Filter)
+	if m.Filter != "ab" {
+		t.Errorf("Filter = %q, want ab preserved across the re-read", m.Filter)
 	}
-	if m.Selected != 1 {
-		t.Errorf("Selected = %d, want clamped to 1 over the 2 remaining rows", m.Selected)
+	if m.Selected != 0 {
+		t.Errorf("Selected = %d, want clamped to 0 over the 1 remaining filtered row", m.Selected)
 	}
 	if len(m.LocalRows) != 2 {
-		t.Errorf("LocalRows = %+v, want [a.mp4 b.mp4]", m.LocalRows)
+		t.Errorf("LocalRows = %+v, want [a.mp4 ab.mp4]", m.LocalRows)
 	}
 	if len(m.LocalStack) != 1 || m.LocalStack[0].Path != "/parent" {
 		t.Errorf("LocalStack = %+v, want the parent frame preserved", m.LocalStack)
 	}
-	if m.Status == nil || *m.Status != "Deleted ab.mp4. 2 files in media" {
-		t.Errorf("Status = %v, want Deleted ab.mp4. 2 files in media", m.Status)
+	if m.Status == nil || *m.Status != "Deleted ab2.mp4. 2 files in media" {
+		t.Errorf("Status = %v, want Deleted ab2.mp4. 2 files in media", m.Status)
 	}
 }
 

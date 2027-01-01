@@ -402,8 +402,6 @@ func (m Model) commitLocalResult(msg localResult) (Model, tea.Cmd) {
 
 	m.LocalRows = msg.Entries
 	m.LocalRequestRef = ""
-	m.Selected = 0
-	m.Filter = ""
 	m.Mode = ModeVideos
 	deletedName := ""
 	refreshed := false
@@ -411,13 +409,18 @@ func (m Model) commitLocalResult(msg localResult) (Model, tea.Cmd) {
 		// A `r` re-read or a delete's re-read restores the frame's cursor and
 		// filter; an ordinary open starts fresh.
 		m.PendingRefresh = nil
-		m.Selected = clampIndex(pending.Cursor, len(msg.Entries))
 		m.Filter = pending.Filter
+		m.Selected = clampIndex(pending.Cursor, len(narrow(msg.Entries, m.Filter, []func(source.LocalEntry) string{
+			func(e source.LocalEntry) string { return e.Name },
+		})))
 		if pending.Delete {
 			deletedName = pending.DeleteName
 		} else if pending.Refresh {
 			refreshed = true
 		}
+	} else {
+		m.Selected = 0
+		m.Filter = ""
 	}
 	name := ""
 	if m.LocalRootName != nil {
