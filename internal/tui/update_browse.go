@@ -45,9 +45,13 @@ func handleListKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 		case "d":
 			return confirmDeleteSelected(m)
 		case "e":
-			return enqueueSelected(m, false)
+			if m.View == ViewBookmarks {
+				return enqueueSelected(m, false)
+			}
 		case "n":
-			return enqueueSelected(m, true)
+			if m.View == ViewBookmarks {
+				return enqueueSelected(m, true)
+			}
 		}
 	case tea.KeyTab:
 		return toggleView(m), nil

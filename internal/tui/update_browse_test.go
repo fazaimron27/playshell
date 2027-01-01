@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/fazaimron27/playshell/internal/source"
+	"github.com/fazaimron27/playshell/internal/store"
 )
 
 // --- fakes ------------------------------------------------------------------
@@ -316,5 +317,45 @@ func TestLocalFileDeleteEscDuringLoadingDropsPendingMarker(t *testing.T) {
 	}
 	if m.LocalRequestRef != "" {
 		t.Errorf("LocalRequestRef = %q, want invalidated on cancel", m.LocalRequestRef)
+	}
+}
+
+func TestListEnqueueOnlyOnBookmarks(t *testing.T) {
+	views := []struct {
+		name string
+		view BaseView
+		deps func() Deps
+	}{
+		{"subscriptions", ViewSubscriptions, func() Deps {
+			return Deps{Subscriptions: fakeSubscriptionStore{subs: []store.Subscription{{ID: 1, URL: "https://youtube.com/c/x", Name: "X"}}}}
+		}},
+		{"playlists", ViewPlaylists, func() Deps {
+			return Deps{Playlists: fakePlaylistStore{playlists: []store.Playlist{{ID: 1, URL: "https://youtube.com/playlist?list=P", Title: "P"}}}}
+		}},
+		{"locals", ViewLocals, func() Deps {
+			return Deps{Locals: fakeLocalStore{locals: []store.Local{{ID: 1, Path: "/media", Name: "media"}}}}
+		}},
+	}
+	for _, tc := range views {
+		for _, k := range []string{"e", "n"} {
+			t.Run(tc.name+"/"+k, func(t *testing.T) {
+				q := &fakeQueueStore{}
+				deps := tc.deps()
+				deps.Queue = q
+				m := browseModel(t, deps)
+				m.View = tc.view
+
+				m2, cmd := m.Update(key(k))
+				if cmd != nil {
+					t.Errorf("cmd = non-nil after %s on %s; want no-op", k, tc.name)
+				}
+				if len(q.enqueued) != 0 || len(m2.Queue) != 0 {
+					t.Errorf("queue changed after %s on %s: enqueued=%+v items=%+v", k, tc.name, q.enqueued, m2.Queue)
+				}
+				if m2.Status != m.Status {
+					t.Errorf("status changed after %s on %s", k, tc.name)
+				}
+			})
+		}
 	}
 }
