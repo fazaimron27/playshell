@@ -362,10 +362,13 @@ type Model struct {
 	// origin, return mode, checkpoint). nil outside ModeResume.
 	PendingResume *pendingResume
 
-	// The add-input field's contents, and the generation refs guarding the
-	// add and bookmark requests so a late result cannot commit over a newer
-	// one.
+	// The add-input field's contents, its cursor (a rune index into Input),
+	// and the generation refs guarding the add and bookmark requests so a
+	// late result cannot commit over a newer one. InputCursor is shared by
+	// every text field (add, filter, search query/filter, channel-playlist
+	// filter), mirroring playmark's single shared TextInput editor state.
 	Input              string
+	InputCursor        int
 	AddRequestRef      string
 	BookmarkRequestRef string
 

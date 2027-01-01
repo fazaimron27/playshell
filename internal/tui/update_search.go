@@ -48,6 +48,7 @@ func openSearch(m Model) (Model, tea.Cmd) {
 	m.SearchFilter = ""
 	m.SearchRequestRef = ""
 	m.Input = ""
+	m.InputCursor = 0
 	m.Status = nil
 	m.StatusKind = ""
 	return m, nil
@@ -93,14 +94,12 @@ func handleSearchInputKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 			return setErrorStatus(m, "Enter a query first")
 		}
 		return startSearch(m, query)
-	case tea.KeyBackspace:
-		m.Input = trimLastRune(m.Input)
-		return m, nil
-	case tea.KeyRunes:
-		m.Input += string(msg.Runes)
+	}
+	next, ok := editInput(m, msg)
+	if !ok {
 		return m, nil
 	}
-	return m, nil
+	return next, nil
 }
 
 // startSearch spawns the search task and drops into the loading state
@@ -159,6 +158,7 @@ func handleSearchResultsKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.SearchQuery = ""
 			m.SearchFilter = ""
 			m.Input = ""
+			m.InputCursor = 0
 			m.Status = nil
 			m.StatusKind = ""
 			return m, nil
@@ -171,6 +171,7 @@ func handleSearchResultsKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 		case "/":
 			m.Mode = ModeSearchFilter
 			m.Input = m.SearchFilter
+			m.InputCursor = len([]rune(m.Input))
 			return m, nil
 		}
 	case tea.KeyDown:
@@ -206,13 +207,12 @@ func handleSearchFilterKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyEnter, tea.KeyEsc:
 		m.Mode = ModeSearchResults
 		return m, nil
-	case tea.KeyBackspace:
-		m.Input = trimLastRune(m.Input)
-	case tea.KeyRunes:
-		m.Input += string(msg.Runes)
-	default:
+	}
+	next, ok := editInput(m, msg)
+	if !ok {
 		return m, nil
 	}
+	m = next
 	m.SearchFilter = m.Input
 	m.SearchSelected = clampIndex(m.SearchSelected, len(visibleSearch(m)))
 	return m, nil

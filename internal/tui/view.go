@@ -168,6 +168,12 @@ func section(m Model) string {
 	if m.Mode == ModeConfirm && m.ConfirmReturn != "" && m.ConfirmReturn != ModeConfirm {
 		m.Mode = m.ConfirmReturn
 	}
+	// A resume prompt names the page that requested the play, exactly as the
+	// body behind it renders that page (playmark's section/1 resume clause).
+	if m.Mode == ModeResume && m.PendingResume != nil && m.PendingResume.DisplayMode != "" &&
+		m.PendingResume.DisplayMode != ModeResume {
+		m.Mode = m.PendingResume.DisplayMode
+	}
 	switch m.Mode {
 	case ModeQueueManage:
 		return "Queue"
@@ -179,6 +185,17 @@ func section(m Model) string {
 		return "Explore"
 	case ModeSearchInput, ModeSearchLoading, ModeSearchResults, ModeSearchFilter:
 		return "Search"
+	case ModePlaying:
+		// Preparation from Search or Explore keeps that overlay named in the
+		// header (playmark's section/1 :playing clauses).
+		if m.Playing != nil {
+			switch m.Playing.ReturnMode {
+			case ModeSearchResults:
+				return "Search"
+			case ModeExplore:
+				return "Explore"
+			}
+		}
 	case ModeChannelPlaylists, ModeChannelPlaylistsLoading, ModeChannelPlaylistsFilter:
 		if name := m.ChannelPlaylistChannelName; name != nil && *name != "" {
 			return *name
@@ -259,6 +276,13 @@ func showingVideos(m Model) bool {
 // the prompt in the footer, mirroring playmark's body/1.
 func body(m Model) string {
 	page := m
+	// A resume decision is an overlay over the exact page that requested the
+	// play: render that page while the footer carries the prompt (playmark's
+	// body/1 resume branch).
+	if page.Mode == ModeResume && page.PendingResume != nil && page.PendingResume.DisplayMode != "" &&
+		page.PendingResume.DisplayMode != ModeResume {
+		page.Mode = page.PendingResume.DisplayMode
+	}
 	if page.Mode == ModeConfirm && page.ConfirmReturn != "" && page.ConfirmReturn != ModeConfirm {
 		page.Mode = page.ConfirmReturn
 	}
@@ -818,10 +842,12 @@ func nowPlayingStrip(m Model) string {
 	if p.Author != nil && strings.TrimSpace(*p.Author) != "" {
 		line += " — " + strings.TrimSpace(*p.Author)
 	}
-	if m.Deps.Player != nil {
-		if exe := m.Deps.Player.Executable(); exe != "" {
-			line += "  [" + exe + "]"
-		}
+	playerName := p.Player
+	if playerName == "" && m.Deps.Player != nil {
+		playerName = m.Deps.Player.Executable()
+	}
+	if playerName != "" {
+		line += "  [" + playerName + "]"
 	}
 	return stripStyle.Render(line)
 }
@@ -998,6 +1024,17 @@ func orUnknown(s string) string {
 // a placeholder when the field is empty and a visible cursor block at the
 // editing position. Empty string for modes without a text field.
 func inputRow(m Model) string {
+	if m.Mode == ModeFetching {
+		// playmark renders the fetching state as a centered cyan paragraph in
+		// the input-row slot (input_widget/1's :fetching clause).
+		inner := effectiveWidth(m) - 4
+		if inner < 10 {
+			inner = 10
+		}
+		text := fetchingText(m.View)
+		return infoBoxStyle.Width(inner + 2).Align(lipgloss.Center).Render(
+			lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("14")).Render(text))
+	}
 	var title, placeholder string
 	switch m.Mode {
 	case ModeInput:
@@ -1023,14 +1060,60 @@ func inputRow(m Model) string {
 		// sequence can never be cut in half.
 		text = cursorStyle.Render(" ") + placeholderStyle.Render(clipTo(placeholder, inner))
 	} else {
-		// Keep the tail visible so the cursor is never clipped away.
-		text = tailTo(m.Input, inner) + cursorStyle.Render(" ")
+		text = inputField(m.Input, m.InputCursor, inner)
 	}
 	boxWidth := effectiveWidth(m) - 2
 	if boxWidth < 10 {
 		boxWidth = 10
 	}
 	return inputBoxStyle.Width(boxWidth).Render(clipTo(title, boxWidth) + "\n" + text)
+}
+
+// fetchingText is the fetching paragraph's text per view, mirroring
+// playmark's fetching_text/1.
+func fetchingText(v BaseView) string {
+	switch v {
+	case ViewSubscriptions:
+		return "Adding channel… (Esc to cancel)"
+	case ViewPlaylists:
+		return "Adding playlist… (Esc to cancel)"
+	case ViewLocals:
+		return "Registering directory… (Esc to cancel)"
+	default:
+		return "Fetching metadata… (Esc to cancel)"
+	}
+}
+
+// inputField renders the editing text with a reversed cursor block at cursor
+// (a rune index), windowing the text so the cursor stays visible: leading
+// runes are dropped until the part up to and including the cursor fits, and
+// the tail is clipped to the remaining width. Styles are applied to complete
+// cells only, so an escape sequence can never be cut in half.
+func inputField(input string, cursor, width int) string {
+	runes := []rune(input)
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor > len(runes) {
+		cursor = len(runes)
+	}
+	start := 0
+	for start < cursor && runewidth.StringWidth(string(runes[start:cursor]))+1 > width {
+		start++
+	}
+	before := string(runes[start:cursor])
+	at := " "
+	var after string
+	if cursor < len(runes) {
+		at = string(runes[cursor])
+		after = string(runes[cursor+1:])
+	}
+	used := runewidth.StringWidth(before) + runewidth.StringWidth(at)
+	remain := width - used
+	if remain < 0 {
+		remain = 0
+	}
+	return before + cursorStyle.Render(at) + clipTo(after, remain)
 }
 
 // tailTo returns the longest suffix of s that fits in width display columns,

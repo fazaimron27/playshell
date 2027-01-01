@@ -10,6 +10,7 @@ import (
 	"github.com/fazaimron27/playshell/internal/player"
 	"github.com/fazaimron27/playshell/internal/source"
 	"github.com/fazaimron27/playshell/internal/store"
+	"github.com/fazaimron27/playshell/internal/youtube"
 )
 
 // contextOf is the background context every spawned task runs under: the
@@ -145,6 +146,7 @@ func clearLocalBrowser(m Model) Model {
 func startInput(m Model) (Model, tea.Cmd) {
 	m.Mode = ModeInput
 	m.Input = ""
+	m.InputCursor = 0
 	m.Status = nil
 	m.StatusKind = ""
 	return m, nil
@@ -233,7 +235,13 @@ func loadVideos(m Model) (Model, tea.Cmd) {
 		return m, nil
 	}
 	name := row.Title
+	// Canonicalize the stored URL so the channel_url held in state (and
+	// reused by switchTab) is tab-free even for a legacy subscription that
+	// still carries a `/videos` segment (playmark's load_videos/1).
 	url := row.URL
+	if canonical, err := youtube.CanonicalChannelURL(url); err == nil {
+		url = canonical
+	}
 	// The channel context is set here, before the spawn: the spawned task
 	// captures m, so the closure sees the values the commit half reads back.
 	m.ChannelName = &name
@@ -566,7 +574,7 @@ func handleVideosKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 		case "p":
 			return openChannelPlaylistsLevel(m)
 		case "r":
-			if m.View == ViewLocals && m.LocalPath != nil {
+			if m.View == ViewLocals && m.LocalPath != nil && m.LocalRoot != nil {
 				return refreshLocalEntries(m)
 			}
 		case "/":
@@ -852,6 +860,7 @@ func openFilter(m Model) (Model, tea.Cmd) {
 	m.FilterReturn = m.Mode
 	m.Mode = ModeFilter
 	m.Input = m.Filter
+	m.InputCursor = len([]rune(m.Input))
 	return m, nil
 }
 
@@ -863,16 +872,70 @@ func handleFilterKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyEnter, tea.KeyEsc:
 		m.Mode = m.FilterReturn
 		return m, nil
-	case tea.KeyBackspace:
-		m.Input = trimLastRune(m.Input)
-	case tea.KeyRunes:
-		m.Input += string(msg.Runes)
-	default:
+	}
+	next, ok := editInput(m, msg)
+	if !ok {
 		return m, nil
 	}
+	m = next
 	m.Filter = m.Input
 	m.Selected = clampIndex(m.Selected, len(visibleList(m)))
 	return m, nil
+}
+
+// editInput applies the shared text-field editing keys to m.Input/InputCursor:
+// printable runes insert at the cursor; backspace deletes before it, delete
+// after it; left/right/home/end move it. The bool reports whether the key was
+// an editing key. Mirrors the key set ExRatatui's TextInput supports (playmark
+// threads one shared TextInput through every field).
+func editInput(m Model, msg tea.KeyMsg) (Model, bool) {
+	runes, cursor := inputRunes(m)
+	switch msg.Type {
+	case tea.KeyBackspace:
+		if cursor > 0 {
+			runes = append(runes[:cursor-1], runes[cursor:]...)
+			cursor--
+		}
+	case tea.KeyDelete:
+		if cursor < len(runes) {
+			runes = append(runes[:cursor], runes[cursor+1:]...)
+		}
+	case tea.KeyLeft:
+		if cursor > 0 {
+			cursor--
+		}
+	case tea.KeyRight:
+		if cursor < len(runes) {
+			cursor++
+		}
+	case tea.KeyHome:
+		cursor = 0
+	case tea.KeyEnd:
+		cursor = len(runes)
+	case tea.KeyRunes:
+		insert := []rune(string(msg.Runes))
+		runes = append(runes[:cursor], append(insert, runes[cursor:]...)...)
+		cursor += len(insert)
+	default:
+		return m, false
+	}
+	m.Input = string(runes)
+	m.InputCursor = cursor
+	return m, true
+}
+
+// inputRunes returns Input as runes and InputCursor clamped into range, so a
+// cursor left over from a longer value can never index out of bounds.
+func inputRunes(m Model) ([]rune, int) {
+	runes := []rune(m.Input)
+	cursor := m.InputCursor
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor > len(runes) {
+		cursor = len(runes)
+	}
+	return runes, cursor
 }
 
 func trimLastRune(s string) string {
@@ -893,6 +956,7 @@ func handleInputKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyEsc:
 		m.Mode = ModeList
 		m.Input = ""
+		m.InputCursor = 0
 		m.Status = nil
 		m.StatusKind = ""
 		return m, nil
@@ -906,14 +970,12 @@ func handleInputKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 			return setErrorStatus(m, hint)
 		}
 		return startAdd(m, value)
-	case tea.KeyBackspace:
-		m.Input = trimLastRune(m.Input)
-		return m, nil
-	case tea.KeyRunes:
-		m.Input += string(msg.Runes)
+	}
+	next, ok := editInput(m, msg)
+	if !ok {
 		return m, nil
 	}
-	return m, nil
+	return next, nil
 }
 
 // --- channel playlists level ----------------------------------------------------------
@@ -941,6 +1003,7 @@ func handleChannelPlaylistsKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 		case "/":
 			m.Mode = ModeChannelPlaylistsFilter
 			m.Input = m.ChannelPlaylistFilter
+			m.InputCursor = len([]rune(m.Input))
 			return m, nil
 		}
 	case tea.KeyDown:
@@ -1050,7 +1113,6 @@ func switchFromChannelPlaylists(m Model, tab source.Tab) (Model, tea.Cmd) {
 	if m.ChannelPlaylistChannelName != nil {
 		name = *m.ChannelPlaylistChannelName
 	}
-	m.ChannelPlaylistsReturn = ModeList
 	m.VideosReturn = ModeList
 	// The channel context the fetch and its commit read back.
 	m.ChannelName = m.ChannelPlaylistChannelName
@@ -1084,13 +1146,12 @@ func handleChannelPlaylistsFilterKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyEnter, tea.KeyEsc:
 		m.Mode = ModeChannelPlaylists
 		return m, nil
-	case tea.KeyBackspace:
-		m.Input = trimLastRune(m.Input)
-	case tea.KeyRunes:
-		m.Input += string(msg.Runes)
-	default:
+	}
+	next, ok := editInput(m, msg)
+	if !ok {
 		return m, nil
 	}
+	m = next
 	m.ChannelPlaylistFilter = m.Input
 	playlists := visibleChannelPlaylists(m)
 	m.ChannelPlaylistSelected = clampIndex(m.ChannelPlaylistSelected, len(playlists))
@@ -1108,8 +1169,9 @@ func handleChannelPlaylistsFilterKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 func handlePlayingKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	if msg.Type == tea.KeyEsc {
 		if m.Playing == nil {
-			m.Mode = ModeList
-			return setStatus(m, "Canceled")
+			// Defensive: a ModePlaying with no playing map has nothing to
+			// cancel (playmark's cancel_play/1 no-op clause).
+			return m, nil
 		}
 		cancelHandle(m.Playing.Ref)
 		returnMode := modeOrList(m.Playing.ReturnMode)
@@ -1140,6 +1202,7 @@ func handleFetchCancelKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.Mode = ModeList
 	case ModeChannelPlaylistsLoading:
 		m.ChannelPlaylistsRequestRef = ""
+		m.ChannelRequestRef = ""
 		m.Mode = m.ChannelPlaylistsReturn
 		if m.Mode == "" {
 			m.Mode = ModeList

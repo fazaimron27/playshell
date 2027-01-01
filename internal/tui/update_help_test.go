@@ -95,6 +95,7 @@ func TestQuestionMarkInTextModesEditsTheText(t *testing.T) {
 	m := browseModel(t, smokeDeps())
 	m, _ = m.Update(key("a"))
 	m.Input = "what"
+	m.InputCursor = len([]rune(m.Input))
 	m, _ = m.Update(key("?"))
 	if m.Mode != ModeInput {
 		t.Errorf("Mode = %v, want ModeInput", m.Mode)

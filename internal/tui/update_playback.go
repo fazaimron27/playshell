@@ -708,6 +708,14 @@ func (m Model) commitPlayResult(msg playResult) (Model, tea.Cmd) {
 	}
 	playHandlesMu.Unlock()
 	if msg.Err != nil {
+		if playing.Origin == OriginQueue && m.Deps.Queue != nil {
+			// A failed queued item stays in place; refresh the in-memory copy
+			// so the queue modal shows the current list (playmark's
+			// handle_result error clause for queue origin).
+			if queue, err := m.Deps.Queue.List(); err == nil {
+				m.Queue = queue
+			}
+		}
 		m.Mode = playReturnMode(m, playing.ReturnMode)
 		return setErrorStatus(m, "Playback failed: "+msg.Err.Error())
 	}
@@ -748,16 +756,15 @@ func (m Model) commitPlayResult(msg playResult) (Model, tea.Cmd) {
 			}
 		}
 		m.Mode = playReturnMode(m, playing.ReturnMode)
-		if playing.PositionMs != nil {
-			return setStatus(m, "Playback stopped; progress saved")
-		}
-		return setStatus(m, "Playback stopped")
+		return setStatus(m, "Playback stopped; progress saved")
 	}
 
 	m.Mode = playReturnMode(m, playing.ReturnMode)
-	if msg.Status == PlayStopped {
-		return setStatus(m, "Playback stopped")
-	}
+	// A browse-origin play that ends (completed, stopped, or unknown) clears
+	// the footer status rather than leaving a stale one (playmark's
+	// handle_result clause sets status: nil).
+	m.Status = nil
+	m.StatusKind = ""
 	return m, nil
 }
 
@@ -800,13 +807,24 @@ func advanceQueue(m Model, played *Playing) (Model, tea.Cmd) {
 		}
 	}
 	m.Queue = queue
-	m.QueueSelected = 0
+	// The finished play's recorded return mode carries forward into
+	// queue_return so a chain keeps the mode it started from even if the
+	// queue modal was opened over another page meanwhile (playmark's
+	// complete_queued_play/1).
+	returnMode := m.QueueReturn
+	if played != nil && played.ReturnMode != "" {
+		returnMode = played.ReturnMode
+	}
+	if returnMode == "" {
+		returnMode = ModeList
+	}
+	m.QueueReturn = returnMode
 
 	if len(queue) == 0 {
 		// The queue drained: restore the mode the queue modal opened over
 		// (playmark's finished_mode/2) so the TUI isn't left locked in
 		// ModePlaying with no playing map.
-		m.Mode = playReturnMode(m, m.QueueReturn)
+		m.Mode = playReturnMode(m, returnMode)
 		return setStatus(m, "Queue finished")
 	}
 	next := playItem{
@@ -818,10 +836,6 @@ func advanceQueue(m Model, played *Playing) (Model, tea.Cmd) {
 	}
 	// The next item is a fresh launch, not a takeover of an exited player:
 	// Playing is already nil here, so launchPlay starts clean.
-	returnMode := m.QueueReturn
-	if returnMode == "" {
-		returnMode = ModeList
-	}
 	return launchPlay(m, next, OriginQueue, returnMode, checkpointFor(m, next))
 }
 

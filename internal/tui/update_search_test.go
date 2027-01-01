@@ -303,6 +303,7 @@ func TestSearchSDoesNotStealKeysInTextModes(t *testing.T) {
 	m := browseModel(t, smokeDeps())
 	m.Mode = ModeInput
 	m.Input = "AS"
+	m.InputCursor = len([]rune(m.Input))
 	m, _ = m.Update(key("S"))
 	if m.Mode != ModeInput {
 		t.Errorf("mode after S in input = %q, want %q", m.Mode, ModeInput)
@@ -316,6 +317,7 @@ func TestSearchSDoesNotStealKeysInTextModes(t *testing.T) {
 	m.Mode = ModeFilter
 	m.FilterReturn = ModeList
 	m.Input = "al"
+	m.InputCursor = len([]rune(m.Input))
 	m, _ = m.Update(key("S"))
 	if m.Mode != ModeFilter {
 		t.Errorf("mode after S in filter = %q, want %q", m.Mode, ModeFilter)

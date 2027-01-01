@@ -557,8 +557,8 @@ func TestStoppedPlayKeepsBrowseMode(t *testing.T) {
 	if m.Mode != ModeVideos {
 		t.Errorf("Mode after stopped = %v, want the user unmoved (ModeVideos)", m.Mode)
 	}
-	if m.Status == nil || *m.Status != "Playback stopped" {
-		t.Errorf("Status = %v, want the stopped reason in the footer", m.Status)
+	if m.Status != nil {
+		t.Errorf("Status = %v, want nil after a browse-origin play ends (playmark clears it)", *m.Status)
 	}
 }
 
@@ -672,8 +672,8 @@ func TestQueueOriginStoppedReturnsToBrowseWithReason(t *testing.T) {
 	if len(qm.Queue) != 2 {
 		t.Errorf("Queue = %+v, length %d, want both items kept", qm.Queue, len(qm.Queue))
 	}
-	if qm.Status == nil || *qm.Status != "Playback stopped" {
-		t.Errorf("Status = %v, want the stopped reason in the footer", qm.Status)
+	if qm.Status == nil || *qm.Status != "Playback stopped; progress saved" {
+		t.Errorf("Status = %v, want the progress-saved wording", qm.Status)
 	}
 }
 

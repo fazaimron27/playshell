@@ -23,6 +23,7 @@ func TestQueueHistoryDoNotStealKeysInTextModes(t *testing.T) {
 				m.Mode = tm.mode
 				m.FilterReturn = ModeList
 				m.Input = "ab"
+				m.InputCursor = len([]rune(m.Input))
 				m2, _ := m.Update(key(k))
 				if m2.Mode != tm.mode {
 					t.Errorf("mode after %s = %q, want %q", k, m2.Mode, tm.mode)

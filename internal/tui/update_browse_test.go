@@ -414,6 +414,7 @@ func TestRefreshLocalStatusHasRefreshedPrefix(t *testing.T) {
 	m.View = ViewLocals
 	m.Mode = ModeVideos
 	m.LocalPath = strPtr("/media")
+	m.LocalRoot = strPtr("/media")
 	m.LocalRootName = strPtr("media")
 	m.LocalRows = []source.LocalEntry{{Name: "old.mp4", Path: "/media/old.mp4"}}
 

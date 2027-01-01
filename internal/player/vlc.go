@@ -136,13 +136,14 @@ func (v *Vlc) downloadCaptions(ctx context.Context, url string, opts Opts) strin
 		SubtitleFallback:  opts.SubtitleFallback,
 		SubtitleTranslate: opts.SubtitleTranslate,
 	}
-	opts.Progress(Event{Kind: EventChapters, Chapters: Chapters(probe)})
 	track, err := Select(probe, prefs)
 	if err != nil || track.Kind == "" {
 		opts.Progress(Event{Kind: EventCaption})
+		opts.Progress(Event{Kind: EventChapters, Chapters: Chapters(probe)})
 		return ""
 	}
 	opts.Progress(Event{Kind: EventCaption, Caption: track})
+	opts.Progress(Event{Kind: EventChapters, Chapters: Chapters(probe)})
 	path, err := v.captions.Download(ctx, url, track)
 	if err != nil {
 		return ""
