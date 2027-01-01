@@ -47,9 +47,28 @@ func armStatus(status string) tea.Cmd {
 
 // setStatus records a footer status and arms its self-clear. The returned
 // command must be handed to the runtime; discarding it means the status never
-// clears.
+// clears. A plain setStatus is an info status (playmark's {:info, msg}).
 func setStatus(m Model, status string) (Model, tea.Cmd) {
+	return setStatusKind(m, status, StatusInfo)
+}
+
+// setErrorStatus records an error status (playmark's {:error, msg}), colored
+// red in the footer.
+func setErrorStatus(m Model, status string) (Model, tea.Cmd) {
+	return setStatusKind(m, status, StatusError)
+}
+
+// setLoadingStatus records a transient loading status (fetching/loading
+// states), colored cyan in the footer like playmark's :cyan loading hints.
+func setLoadingStatus(m Model, status string) (Model, tea.Cmd) {
+	return setStatusKind(m, status, StatusLoading)
+}
+
+// setStatusKind records a footer status with its display kind and arms its
+// self-clear.
+func setStatusKind(m Model, status string, kind StatusKind) (Model, tea.Cmd) {
 	m.Status = &status
+	m.StatusKind = kind
 	return m, armStatus(status)
 }
 
@@ -66,6 +85,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case statusClearMsg:
 		if m.Status != nil && *m.Status == msg.Status {
 			m.Status = nil
+			m.StatusKind = ""
 		}
 		return m, nil
 
@@ -89,7 +109,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		return foldProgress(m, msg)
 	case playStatusMsg:
-		return setStatus(m, msg.Text)
+		return setLoadingStatus(m, msg.Text)
 	case historyRecordedMsg:
 		return rememberRecorded(m, msg), nil
 	case playResult:
@@ -322,7 +342,7 @@ func (m Model) commitChannelError(err error) (Model, tea.Cmd) {
 			ret = ModeList
 		}
 		m.Mode = ret
-		return setStatus(m, "Could not load playlists: "+err.Error())
+		return setErrorStatus(m, "Could not load playlists: "+err.Error())
 	}
 
 	switch {
@@ -335,7 +355,7 @@ func (m Model) commitChannelError(err error) (Model, tea.Cmd) {
 	default:
 		m.Mode = ModeList
 	}
-	return setStatus(m, "Could not load "+label+": "+err.Error())
+	return setErrorStatus(m, "Could not load "+label+": "+err.Error())
 }
 
 // commitPlaylistResult folds a playlist's entries — a saved playlist opened
@@ -359,7 +379,7 @@ func (m Model) commitPlaylistResult(msg playlistResult) (Model, tea.Cmd) {
 		} else {
 			m.Mode = ModeList
 		}
-		return setStatus(m, "Could not load playlist: "+msg.Err.Error())
+		return setErrorStatus(m, "Could not load playlist: "+msg.Err.Error())
 	}
 
 	title := ""
@@ -402,13 +422,13 @@ func (m Model) commitLocalResult(msg localResult) (Model, tea.Cmd) {
 			// the listing: LocalFiles.Delete already names the file and the
 			// reason, so the directory wording below would misattribute it.
 			// The cached rows stay as they were.
-			return setStatus(m, msg.Err.Error())
+			return setErrorStatus(m, msg.Err.Error())
 		}
 		name := ""
 		if m.LocalRootName != nil {
 			name = *m.LocalRootName
 		}
-		return setStatus(m, "Local directory \""+name+"\" is offline or unavailable: "+msg.Err.Error())
+		return setErrorStatus(m, "Local directory \""+name+"\" is offline or unavailable: "+msg.Err.Error())
 	}
 
 	m.LocalRows = msg.Entries

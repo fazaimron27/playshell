@@ -20,19 +20,17 @@ import (
 // assembles: header, body, the input row when a text field is open, the
 // now-playing strip while a player runs, and the footer last.
 //
-// Terminal width is not part of the Model yet, so columns are fixed widths and
-// borders are skipped; width-aware layout arrives when the model carries a
-// tea.WindowSizeMsg.
+// The model carries the terminal size from tea.WindowSizeMsg (Model.Width /
+// Model.Height); every widget lays out to effectiveWidth(m), falling back to
+// 80 columns before the first size report.
 
 // Styles. playmark styles its widgets per widget; the same palette is kept
 // here with lipgloss.
 var (
-	headerStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("212"))
 	tableHeadStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("51"))
 	stripStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("51"))
 	warnStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("220"))
 	hintStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
-	inputStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
 
 	// selectedStyle is playmark's highlight_style: black text on a cyan
 	// background, bold, so the cursor row is a full-width bar.
@@ -56,8 +54,6 @@ var (
 			Foreground(lipgloss.Color("212")).
 			Bold(true).
 			Align(lipgloss.Center)
-	tableBoxStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder())
 	inputBoxStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color("10"))
@@ -70,11 +66,6 @@ var (
 	infoBoxStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color("51"))
-
-	// selectedMark is the row marker for the cursor row; plainMark keeps the
-	// other rows' columns aligned under it.
-	selectedMark = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("51")).Render("▶ ")
-	plainMark    = "  "
 )
 
 // defaultWidth is the fallback terminal width before the first
@@ -114,8 +105,12 @@ func View(m Model) string {
 // --- header ---------------------------------------------------------------------
 
 func header(m Model) string {
-	style := headerBoxStyle.Width(effectiveWidth(m) - 2) // -2 for the border columns
-	return style.Render("playshell — " + section(m))
+	title := "playshell — " + section(m)
+	width := effectiveWidth(m) - 2 // -2 for the border columns
+	if min := runewidth.StringWidth(title); width < min {
+		width = min
+	}
+	return headerBoxStyle.Width(width).Render(title)
 }
 
 // section names the page in the header: an overlay names itself, browsing a
@@ -484,13 +479,15 @@ func table(width int, title string, headers []string, rows [][]string, widths []
 	}
 	colWidths := scaleWidths(widths, inner)
 
+	box := infoBoxStyle.Width(inner + 2)
 	if len(rows) == 0 {
-		box := infoBoxStyle.Width(inner + 2)
 		lines := []string{}
 		if title != "" {
 			lines = append(lines, tableTitleStyle.Render(title))
 		}
-		lines = append(lines, warnStyle.Render(clipTo(empty, inner)))
+		// Centered in yellow, like playmark's empty-state Paragraph
+		// (alignment: :center); lipgloss wraps long text instead of clipping it.
+		lines = append(lines, warnStyle.Align(lipgloss.Center).Width(inner).Render(empty))
 		return box.Render(strings.Join(lines, "\n"))
 	}
 	if selected < 0 {
@@ -504,22 +501,25 @@ func table(width int, title string, headers []string, rows [][]string, widths []
 	if title != "" {
 		lines = append(lines, tableTitleStyle.Render(title))
 	}
-	lines = append(lines, tableHeadStyle.Render(joinRow(headers, colWidths)))
+	lines = append(lines, "  "+tableHeadStyle.Render(joinRow(headers, colWidths)))
 	for i, row := range rows {
 		if i == selected {
-			lines = append(lines, selectedStyle.Render("▶ "+joinRow(row, colWidths)))
+			// The highlight bar spans the full content width (inner+2: the
+			// two-column ▶ marker plus the row), like playmark's table row
+			// highlight; lipgloss pads the remainder with the background.
+			lines = append(lines, selectedStyle.Width(inner+2).Render("▶ "+joinRow(row, colWidths)))
 		} else {
 			lines = append(lines, "  "+joinRow(row, colWidths))
 		}
 	}
-	return infoBoxStyle.Width(inner + 2).Render(strings.Join(lines, "\n"))
+	return box.Render(strings.Join(lines, "\n"))
 }
 
-// scaleWidths turns percentage shares into concrete column widths totaling
-// at most inner (leaving room for the two-space gaps between columns). A
-// widths slice whose entries are already pixel-ish (total <= 100 and not all
-// small) is treated as percentages regardless: playmark uses percentages, so
-// every column is a share.
+// scaleWidths turns percentage shares into concrete column widths totaling at
+// most inner after reserving the two-space gap between columns. Every caller
+// passes playmark's percentage shares (rows summing to 100), e.g. {65, 35} or
+// {64, 16, 20}; shares are proportional, so any positive total works. Each
+// column gets at least 1 column and the rounding remainder goes to the first.
 func scaleWidths(widths []int, inner int) []int {
 	if len(widths) == 0 {
 		return widths
@@ -742,20 +742,39 @@ func inputRow(m Model) string {
 	default:
 		return ""
 	}
-	inner := effectiveWidth(m) - 4
-	if inner < 10 {
-		inner = 10
+	inner := effectiveWidth(m) - 6 // border (2) + the cursor cell (1) + margin
+	if inner < 1 {
+		inner = 1
 	}
 	var text string
 	if m.Input == "" && placeholder != "" {
-		text = placeholderStyle.Render(placeholder)
-		// A cursor ahead of an empty placeholder is how the empty field
-		// shows that it is focused.
-		text = cursorStyle.Render(" ") + text
+		// The placeholder is plain text; clip it BEFORE styling so an escape
+		// sequence can never be cut in half.
+		text = cursorStyle.Render(" ") + placeholderStyle.Render(clipTo(placeholder, inner))
 	} else {
-		text = m.Input + cursorStyle.Render(" ")
+		// Keep the tail visible so the cursor is never clipped away.
+		text = tailTo(m.Input, inner) + cursorStyle.Render(" ")
 	}
-	return inputBoxStyle.Width(inner + 2).Render(title + "\n" + clipTo(text, inner))
+	boxWidth := effectiveWidth(m) - 2
+	if boxWidth < 10 {
+		boxWidth = 10
+	}
+	return inputBoxStyle.Width(boxWidth).Render(clipTo(title, boxWidth) + "\n" + text)
+}
+
+// tailTo returns the longest suffix of s that fits in width display columns,
+// dropping whole runes from the front. Used to keep the editing cursor visible
+// at the end of a long input field.
+func tailTo(s string, width int) string {
+	if runewidth.StringWidth(s) <= width {
+		return s
+	}
+	runes := []rune(s)
+	start := 0
+	for start < len(runes) && runewidth.StringWidth(string(runes[start:])) > width {
+		start++
+	}
+	return string(runes[start:])
 }
 
 // inputLabels returns the bordered-field title and placeholder for the add
@@ -780,35 +799,35 @@ func inputLabels(v BaseView) (title, placeholder string) {
 // playmark's footer_content/1.
 func footer(m Model) string {
 	text, style := footerContent(m)
-	// Lay out to the terminal width like the tables, but never narrower than
-	// the text plus border and padding: the longest hint row is 87 columns,
-	// which would wrap inside an 80-column bordered block.
-	width := effectiveWidth(m)
-	for _, line := range strings.Split(text, "\n") {
-		if w := runewidth.StringWidth(line) + 4; w > width {
-			width = w
-		}
+	// Lay out to the terminal width like the tables; the longest hint rows are
+	// wider than 80 columns, so lipgloss wraps them inside the border and the
+	// block grows in height rather than overflowing the terminal (playmark's
+	// footer_height/1 does the same).
+	width := effectiveWidth(m) - 2
+	if width < 10 {
+		width = 10
 	}
-	return footerBoxStyle.Width(width - 2).Render(style.Render(text))
+	return footerBoxStyle.Width(width).Render(style.Render(text))
 }
 
-// statusStyle picks the footer color for a transient status line. Go's
-// Model.Status is a bare *string (no kind), so a failure is recognized by
-// wording — any status that reads as an error (contains "failed", "Could not",
-// "error", or "Invalid") is red; everything else is the green info color.
-func statusStyle(status string) lipgloss.Style {
-	lower := strings.ToLower(status)
-	for _, marker := range []string{"failed", "could not", "error", "invalid", "already ", "not a directory", "can't", "cannot"} {
-		if strings.Contains(lower, marker) {
-			return errorStyle
-		}
+// statusStyle picks the footer color for a transient status from its kind,
+// mirroring playmark's {:info, msg} → :green / {:error, msg} → :red and its
+// :cyan loading hints. StatusKind is set where the status is set, not inferred
+// from the message text.
+func statusStyle(kind StatusKind) lipgloss.Style {
+	switch kind {
+	case StatusError:
+		return errorStyle
+	case StatusLoading:
+		return infoStyle
+	default:
+		return successStyle
 	}
-	return successStyle
 }
 
 func footerContent(m Model) (string, lipgloss.Style) {
 	if m.Status != nil && *m.Status != "" {
-		return *m.Status, statusStyle(*m.Status)
+		return *m.Status, statusStyle(m.StatusKind)
 	}
 	if m.Confirm != nil {
 		return fmt.Sprintf("%s  (y: yes | any other key: cancel)", m.Confirm.Prompt), warnStyle

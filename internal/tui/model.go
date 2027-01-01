@@ -350,12 +350,25 @@ type Model struct {
 	// Playback and transient footer status.
 	Playing *Playing
 	Status  *string
+	// StatusKind classifies Status for the footer color, the Go mirror of
+	// playmark's {:info, msg} / {:error, msg} tuples. Empty means info.
+	StatusKind StatusKind
 
 	// Terminal size, from tea.WindowSizeMsg. Zero until the first report;
 	// View falls back to a default width when it is zero.
 	Width  int
 	Height int
 }
+
+// StatusKind classifies a transient footer status, mirroring playmark's
+// status tuple tag: info (green), error (red), loading (cyan).
+type StatusKind string
+
+const (
+	StatusInfo    StatusKind = "info"
+	StatusError   StatusKind = "error"
+	StatusLoading StatusKind = "loading"
+)
 
 // Init builds the initial Model, loading the context lists from the stores
 // synchronously — the Go mirror of playmark's mount/1, which loads them at
@@ -411,6 +424,7 @@ func Init(deps Deps) (Model, tea.Cmd) {
 		if err := step.load(); err != nil && m.Status == nil {
 			msg := fmt.Sprintf("failed to load %s: %v", step.name, err)
 			m.Status = &msg
+			m.StatusKind = StatusError
 		}
 	}
 

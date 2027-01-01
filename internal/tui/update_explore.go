@@ -50,6 +50,7 @@ func openExplore(m Model) (Model, tea.Cmd) {
 		return exploreResult{Videos: videos}
 	})
 	m.Status = &msg
+	m.StatusKind = StatusLoading
 	return m, tea.Batch(cmd, armStatus(msg))
 }
 
@@ -118,6 +119,7 @@ func handleExploreResultsKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.Mode = exploreReturnMode(m)
 		m.ExploreSelected = 0
 		m.Status = nil
+		m.StatusKind = ""
 		return m, nil
 	}
 	return m, nil
@@ -197,7 +199,7 @@ func (m Model) commitExploreResult(msg exploreResult) (Model, tea.Cmd) {
 	if msg.Err != nil {
 		m.ExploreRequestRef = ""
 		m.Mode = exploreReturnMode(m)
-		return setStatus(m, "Explore failed: "+msg.Err.Error())
+		return setErrorStatus(m, "Explore failed: "+msg.Err.Error())
 	}
 
 	m.ExploreVideos = msg.Videos

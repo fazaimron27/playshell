@@ -8,6 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 
 	"github.com/fazaimron27/playshell/internal/source"
 	"github.com/fazaimron27/playshell/internal/store"
@@ -561,7 +562,7 @@ func TestViewFooter(t *testing.T) {
 		},
 		{
 			"videos shows play keys",
-			Model{Mode: ModeVideos},
+			Model{Mode: ModeVideos, Width: 120},
 			[]string{"Enter: play", "Esc: back"},
 			nil,
 		},
@@ -734,6 +735,18 @@ func TestViewHeaderIsRoundedBorderedAndCentered(t *testing.T) {
 	}
 }
 
+// withTrueColor forces lipgloss to emit ANSI styling for the duration of fn.
+// In a non-TTY test run lipgloss defaults to the Ascii profile, which strips
+// every color/style escape — so assertions about the highlight or the footer
+// colors must force TrueColor or they are vacuous.
+func withTrueColor(t *testing.T, fn func()) {
+	t.Helper()
+	old := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(old)
+	fn()
+}
+
 func TestViewTableHasTitleAndSelectedHighlight(t *testing.T) {
 	m := Model{
 		Mode: ModeList, View: ViewBookmarks, Width: 80, Selected: 1,
@@ -746,30 +759,59 @@ func TestViewTableHasTitleAndSelectedHighlight(t *testing.T) {
 	if !strings.Contains(out, " Bookmarks ") {
 		t.Errorf("table title missing:\n%s", out)
 	}
-	// Selected row carries the black-on-cyan bold highlight (ANSI 30;48;5;51 or
-	// equivalent lipgloss rendering) and the ▶ marker; the other row does not.
-	var selectedLine, otherLine string
-	for _, line := range strings.Split(out, "\n") {
-		if strings.Contains(line, "Second") {
-			selectedLine = line
+	if !strings.Contains(out, "▶ Second") {
+		t.Errorf("selected row missing ▶ marker:\n%s", out)
+	}
+	if strings.Contains(out, "▶ First") {
+		t.Errorf("non-selected row has ▶ marker:\n%s", out)
+	}
+
+	withTrueColor(t, func() {
+		colored := View(m)
+		var selectedLine, otherLine string
+		for _, line := range strings.Split(colored, "\n") {
+			if strings.Contains(line, "Second") {
+				selectedLine = line
+			}
+			if strings.Contains(line, "First") {
+				otherLine = line
+			}
 		}
-		if strings.Contains(line, "First") {
-			otherLine = line
+		// The selected row carries the black-on-cyan highlight (lipgloss emits
+		// 30;48;5;51 for Foreground 0 / Background 51), the other row does not.
+		if !strings.Contains(selectedLine, "48;5;51") || !strings.Contains(selectedLine, "1;") {
+			t.Errorf("selected line lacks bold black-on-cyan highlight: %q", selectedLine)
 		}
-	}
-	if !strings.Contains(selectedLine, "▶") {
-		t.Errorf("selected line missing ▶ marker: %q", selectedLine)
-	}
-	if strings.Contains(otherLine, "▶") {
-		t.Errorf("non-selected line has ▶ marker: %q", otherLine)
-	}
-	// The selected-row style carries the black-on-cyan bold highlight.
-	if selectedStyle.GetBackground() == nil || selectedStyle.GetBackground() == (lipgloss.NoColor{}) {
-		t.Errorf("selectedStyle has no background color")
-	}
-	if selectedStyle.GetForeground() == nil || selectedStyle.GetForeground() == (lipgloss.NoColor{}) {
-		t.Errorf("selectedStyle has no foreground color")
-	}
+		if strings.Contains(otherLine, "48;5;51") {
+			t.Errorf("non-selected line has the selected background: %q", otherLine)
+		}
+		// The highlight bar reaches the end of the inner content width: the
+		// styled segment ends right before the closing border. Strip ANSI and
+		// compare visible widths of selected vs plain inner rows.
+		strip := func(v string) string {
+			var b strings.Builder
+			inEsc := false
+			for _, r := range v {
+				if r == '\x1b' {
+					inEsc = true
+					continue
+				}
+				if inEsc {
+					if r == 'm' {
+						inEsc = false
+					}
+					continue
+				}
+				b.WriteRune(r)
+			}
+			return b.String()
+		}
+		selVisible := strip(selectedLine)
+		othVisible := strip(otherLine)
+		if len([]rune(selVisible)) != len([]rune(othVisible)) {
+			t.Errorf("selected row width %d != plain row width %d", len([]rune(selVisible)), len([]rune(othVisible)))
+		}
+	})
 }
 
 func TestViewEmptyTableRendersBorderedEmptyHint(t *testing.T) {
@@ -832,6 +874,92 @@ func TestViewDefaultWidthIs80(t *testing.T) {
 	}
 }
 
+func TestViewHeaderClampsToTitleOnTinyWidth(t *testing.T) {
+	// A terminal narrower than the title must not wrap the header into extra rows:
+	// the first bordered block stays exactly three rows (top, title, bottom).
+	out := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 10})
+	lines := strings.Split(out, "\n")
+	if len(lines) < 3 {
+		t.Fatalf("too few lines:\n%s", out)
+	}
+	headerBlock := lines[:3]
+	if !strings.HasPrefix(lines[0], "╭") || !strings.HasPrefix(lines[2], "╰") {
+		t.Errorf("header is not a 3-row block at Width 10:\n%s", strings.Join(headerBlock, "\n"))
+	}
+	if strings.Count(out, "playshell — Bookmarks") != 1 {
+		t.Errorf("header title should appear once on a tiny terminal, got:\n%s", out)
+	}
+	if !strings.Contains(lines[1], "playshell — Bookmarks") {
+		t.Errorf("title not on the header's second row: %q", lines[1])
+	}
+}
+
+func TestViewInputRowLongTextDoesNotCorruptEscapes(t *testing.T) {
+	long := strings.Repeat("a", 100)
+	m := Model{Mode: ModeInput, View: ViewBookmarks, Width: 40, Input: long}
+	withTrueColor(t, func() {
+		out := View(m)
+		for _, line := range strings.Split(out, "\n") {
+			// Every escape sequence started must be complete (a CSI ending in 'm').
+			for i := 0; i < len(line); i++ {
+				if line[i] == '\x1b' {
+					j := strings.IndexByte(line[i:], 'm')
+					if j == -1 {
+						t.Fatalf("unterminated escape in line %q", line)
+					}
+					i += j
+				}
+			}
+			if strings.Contains(line, "\x1b[7...") {
+				t.Fatalf("clipped escape sequence in line %q", line)
+			}
+		}
+	})
+}
+
+func TestViewFooterFitsTerminalWidth(t *testing.T) {
+	for _, width := range []int{80, 120} {
+		for _, mode := range []Mode{ModeList, ModeVideos, ModeHistory, ModeSearchResults} {
+			out := View(Model{Mode: mode, View: ViewBookmarks, Width: width})
+			lines := strings.Split(out, "\n")
+			// The footer is the last bordered block; its lines must not exceed the
+			// terminal width (Bubble Tea truncates longer lines).
+			var footerLines []string
+			for i := len(lines) - 1; i >= 0; i-- {
+				if strings.TrimSpace(lines[i]) == "" {
+					continue
+				}
+				footerLines = append([]string{lines[i]}, footerLines...)
+				if strings.HasPrefix(strings.TrimSpace(lines[i]), "╭") {
+					break
+				}
+			}
+			for _, line := range footerLines {
+				if w := len([]rune(line)); w > width {
+					t.Errorf("width %d mode %s: footer line is %d runes (overflows): %q", width, mode, w, line)
+				}
+			}
+		}
+	}
+}
+
+func TestViewStatusKindReachesFooterColor(t *testing.T) {
+	withTrueColor(t, func() {
+		errOut := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Status: strPtr("boom"), StatusKind: StatusError})
+		if !strings.Contains(errOut, "\x1b[91mboom\x1b[0m") {
+			t.Errorf("error status not rendered red:\n%q", errOut)
+		}
+		infoOut := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Status: strPtr("ok"), StatusKind: StatusInfo})
+		if !strings.Contains(infoOut, "\x1b[92mok\x1b[0m") {
+			t.Errorf("info status not rendered green:\n%q", infoOut)
+		}
+		loadOut := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Status: strPtr("loading"), StatusKind: StatusLoading})
+		if !strings.Contains(loadOut, "\x1b[96mloading\x1b[0m") {
+			t.Errorf("loading status not rendered cyan:\n%q", loadOut)
+		}
+	})
+}
+
 func TestFooterBorderedCenteredAndColored(t *testing.T) {
 	out := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80})
 	if !strings.Contains(out, "╭") || !strings.Contains(out, "╯") {
@@ -845,19 +973,33 @@ func TestFooterBorderedCenteredAndColored(t *testing.T) {
 	if errOut := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Status: strPtr("Could not load videos: boom")}); !strings.Contains(errOut, "Could not load videos: boom") {
 		t.Errorf("error status missing:\n%s", errOut)
 	}
-	// statusStyle picks the error color for failure-looking text and the
-	// success/info color otherwise (styles are compared by their foreground).
-	if statusStyle("Added a bookmark").GetForeground() != successStyle.GetForeground() {
+	// statusStyle picks the footer color from the status kind (playmark's
+	// {:info, msg} -> green, {:error, msg} -> red, loading -> cyan), not by
+	// sniffing the message text.
+	if statusStyle(StatusInfo).GetForeground() != successStyle.GetForeground() {
 		t.Errorf("info status not colored as success")
 	}
-	if statusStyle("Could not load videos: boom").GetForeground() != errorStyle.GetForeground() {
+	if statusStyle(StatusError).GetForeground() != errorStyle.GetForeground() {
 		t.Errorf("error status not colored as error")
 	}
-	if statusStyle("Playback stopped").GetForeground() != successStyle.GetForeground() {
-		t.Errorf("neutral status not colored as success")
+	if statusStyle(StatusLoading).GetForeground() != infoStyle.GetForeground() {
+		t.Errorf("loading status not colored as info")
+	}
+	if statusStyle("").GetForeground() != successStyle.GetForeground() {
+		t.Errorf("empty kind not defaulted to success/info")
 	}
 	if errorStyle.GetForeground() == successStyle.GetForeground() {
 		t.Errorf("errorStyle and successStyle share a foreground")
+	}
+	// The kind reaches the rendered footer: StatusError renders the error color,
+	// StatusInfo the success color (with colors forced on).
+	mErr := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Status: strPtr("boom"), StatusKind: StatusError})
+	if !strings.Contains(mErr, errorStyle.Render("boom")) {
+		t.Errorf("error status not rendered with errorStyle:\n%q", mErr)
+	}
+	mInfo := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Status: strPtr("ok"), StatusKind: StatusInfo})
+	if !strings.Contains(mInfo, successStyle.Render("ok")) {
+		t.Errorf("info status not rendered with successStyle:\n%q", mInfo)
 	}
 }
 
@@ -869,5 +1011,41 @@ func TestViewPlaybackPanelAndHelpAreBordered(t *testing.T) {
 	panel := View(Model{Mode: ModePlaying, Width: 80, Playing: &Playing{Title: "A video", Control: ControlReady}})
 	if !strings.Contains(panel, "A video") || !strings.Contains(panel, "╭") {
 		t.Errorf("now playing panel missing border/title:\n%s", panel)
+	}
+}
+
+func TestScaleWidthsEdgeCases(t *testing.T) {
+	tests := []struct {
+		name   string
+		widths []int
+		inner  int
+	}{
+		{"single column fills", []int{100}, 76},
+		{"two column playmark shares", []int{65, 35}, 76},
+		{"three column playmark shares", []int{64, 16, 20}, 76},
+		{"narrow inner below column count", []int{50, 50}, 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := scaleWidths(tt.widths, tt.inner)
+			total := 0
+			for _, w := range got {
+				if w < 1 {
+					t.Errorf("column width %d < 1", w)
+				}
+				total += w
+			}
+			gaps := 2 * (len(tt.widths) - 1)
+			if total+gaps > tt.inner && tt.inner >= len(tt.widths) {
+				t.Errorf("scaleWidths(%v, %d) = %v: total %d + gaps %d > inner %d", tt.widths, tt.inner, got, total, gaps, tt.inner)
+			}
+		})
+	}
+}
+
+func TestScaleWidthsZeroTotalIsIdentity(t *testing.T) {
+	got := scaleWidths([]int{0, 0}, 76)
+	if len(got) != 2 || got[0] != 0 || got[1] != 0 {
+		t.Errorf("scaleWidths([0 0], 76) = %v, want [0 0]", got)
 	}
 }

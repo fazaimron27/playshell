@@ -28,13 +28,14 @@ import (
 func openHistory(m Model) (Model, tea.Cmd) {
 	history, err := m.Deps.History.List()
 	if err != nil {
-		return setStatus(m, "Could not load history: "+err.Error())
+		return setErrorStatus(m, "Could not load history: "+err.Error())
 	}
 	m.History = history
 	m.HistorySelected = clampIndex(m.HistorySelected, len(history))
 	m.HistoryReturn = m.Mode
 	m.Mode = ModeHistory
 	m.Status = nil
+	m.StatusKind = ""
 	return m, nil
 }
 
@@ -52,6 +53,7 @@ func handleHistoryKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 			// checkpoint write.
 			m.Mode = modeOrList(m.HistoryReturn)
 			m.Status = nil
+			m.StatusKind = ""
 			return m, nil
 		case "j":
 			return moveHistoryBy(m, 1), nil
@@ -87,6 +89,7 @@ func handleHistoryKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyEsc:
 		m.Mode = modeOrList(m.HistoryReturn)
 		m.Status = nil
+		m.StatusKind = ""
 		return m, nil
 	}
 	return m, nil
@@ -135,6 +138,7 @@ func confirmRemoveHistory(m Model) (Model, tea.Cmd) {
 	m.ConfirmReturn = m.Mode
 	m.Mode = ModeConfirm
 	m.Status = nil
+	m.StatusKind = ""
 	return m, nil
 }
 
@@ -149,13 +153,13 @@ func removeHistory(m Model) (Model, tea.Cmd) {
 	if err := m.Deps.History.Remove(item.ID); err != nil {
 		m.Confirm = nil
 		m.Mode = m.ConfirmReturn
-		return setStatus(m, "Could not remove from history: "+err.Error())
+		return setErrorStatus(m, "Could not remove from history: "+err.Error())
 	}
 	history, err := m.Deps.History.List()
 	if err != nil {
 		m.Confirm = nil
 		m.Mode = m.ConfirmReturn
-		return setStatus(m, "Could not reload history: "+err.Error())
+		return setErrorStatus(m, "Could not reload history: "+err.Error())
 	}
 	m.History = history
 	m.HistorySelected = clampIndex(m.HistorySelected, len(history))
@@ -178,6 +182,7 @@ func confirmClearHistory(m Model) (Model, tea.Cmd) {
 	m.ConfirmReturn = m.Mode
 	m.Mode = ModeConfirm
 	m.Status = nil
+	m.StatusKind = ""
 	return m, nil
 }
 
@@ -186,7 +191,7 @@ func clearHistory(m Model) (Model, tea.Cmd) {
 	if err := m.Deps.History.Clear(); err != nil {
 		m.Confirm = nil
 		m.Mode = m.ConfirmReturn
-		return setStatus(m, "Could not clear history: "+err.Error())
+		return setErrorStatus(m, "Could not clear history: "+err.Error())
 	}
 	m.History = nil
 	m.HistorySelected = 0

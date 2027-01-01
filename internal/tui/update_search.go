@@ -49,6 +49,7 @@ func openSearch(m Model) (Model, tea.Cmd) {
 	m.SearchRequestRef = ""
 	m.Input = ""
 	m.Status = nil
+	m.StatusKind = ""
 	return m, nil
 }
 
@@ -89,7 +90,7 @@ func handleSearchInputKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyEnter:
 		query := strings.TrimSpace(m.Input)
 		if query == "" {
-			return setStatus(m, "Enter a query first")
+			return setErrorStatus(m, "Enter a query first")
 		}
 		return startSearch(m, query)
 	case tea.KeyBackspace:
@@ -119,6 +120,7 @@ func startSearch(m Model, query string) (Model, tea.Cmd) {
 		return searchResult{Videos: videos}
 	})
 	m.Status = &msg
+	m.StatusKind = StatusLoading
 	return m, tea.Batch(cmd, armStatus(msg))
 }
 
@@ -158,6 +160,7 @@ func handleSearchResultsKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.SearchFilter = ""
 			m.Input = ""
 			m.Status = nil
+			m.StatusKind = ""
 			return m, nil
 		case "b":
 			return bookmarkSearchSelected(m)
@@ -298,7 +301,7 @@ func (m Model) commitSearchResult(msg searchResult) (Model, tea.Cmd) {
 		// corrected (playmark's error clause).
 		m.SearchRequestRef = ""
 		m.Mode = ModeSearchInput
-		return setStatus(m, "Search failed: "+msg.Err.Error())
+		return setErrorStatus(m, "Search failed: "+msg.Err.Error())
 	}
 
 	query := m.SearchQuery
@@ -328,6 +331,7 @@ func closeSearch(m Model) Model {
 	m.Mode = searchReturnMode(m)
 	m.SearchRequestRef = ""
 	m.Status = nil
+	m.StatusKind = ""
 	return m
 }
 

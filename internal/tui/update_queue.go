@@ -27,13 +27,14 @@ import (
 func openQueue(m Model) (Model, tea.Cmd) {
 	queue, err := m.Deps.Queue.List()
 	if err != nil {
-		return setStatus(m, "Could not load queue: "+err.Error())
+		return setErrorStatus(m, "Could not load queue: "+err.Error())
 	}
 	m.Queue = queue
 	m.QueueSelected = clampIndex(m.QueueSelected, len(queue))
 	m.QueueReturn = m.Mode
 	m.Mode = ModeQueueManage
 	m.Status = nil
+	m.StatusKind = ""
 	return m, nil
 }
 
@@ -51,6 +52,7 @@ func handleQueueKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 			// checkpoint write.
 			m.Mode = modeOrList(m.QueueReturn)
 			m.Status = nil
+			m.StatusKind = ""
 			return m, nil
 		case "j":
 			return moveQueueBy(m, 1), nil
@@ -90,6 +92,7 @@ func handleQueueKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyEsc:
 		m.Mode = modeOrList(m.QueueReturn)
 		m.Status = nil
+		m.StatusKind = ""
 		return m, nil
 	}
 	return m, nil
@@ -136,6 +139,7 @@ func confirmRemoveQueued(m Model) (Model, tea.Cmd) {
 	m.ConfirmReturn = m.Mode
 	m.Mode = ModeConfirm
 	m.Status = nil
+	m.StatusKind = ""
 	return m, nil
 }
 
@@ -151,13 +155,13 @@ func removeQueued(m Model) (Model, tea.Cmd) {
 	if err := m.Deps.Queue.Remove(item.ID); err != nil {
 		m.Confirm = nil
 		m.Mode = m.ConfirmReturn
-		return setStatus(m, "Could not remove from queue: "+err.Error())
+		return setErrorStatus(m, "Could not remove from queue: "+err.Error())
 	}
 	queue, err := m.Deps.Queue.List()
 	if err != nil {
 		m.Confirm = nil
 		m.Mode = m.ConfirmReturn
-		return setStatus(m, "Could not reload queue: "+err.Error())
+		return setErrorStatus(m, "Could not reload queue: "+err.Error())
 	}
 	m.Queue = queue
 	m.QueueSelected = clampIndex(m.QueueSelected, len(queue))
@@ -181,11 +185,11 @@ func reorderQueue(m Model, up bool) (Model, tea.Cmd) {
 		err = m.Deps.Queue.MoveDown(item.ID)
 	}
 	if err != nil {
-		return setStatus(m, "Could not reorder queue: "+err.Error())
+		return setErrorStatus(m, "Could not reorder queue: "+err.Error())
 	}
 	queue, err := m.Deps.Queue.List()
 	if err != nil {
-		return setStatus(m, "Could not reload queue: "+err.Error())
+		return setErrorStatus(m, "Could not reload queue: "+err.Error())
 	}
 	m.Queue = queue
 	// The cursor follows the moved item, not the index it moved from.
@@ -215,6 +219,7 @@ func confirmClearQueue(m Model) (Model, tea.Cmd) {
 	m.ConfirmReturn = m.Mode
 	m.Mode = ModeConfirm
 	m.Status = nil
+	m.StatusKind = ""
 	return m, nil
 }
 
@@ -223,7 +228,7 @@ func clearQueue(m Model) (Model, tea.Cmd) {
 	if err := m.Deps.Queue.Clear(); err != nil {
 		m.Confirm = nil
 		m.Mode = m.ConfirmReturn
-		return setStatus(m, "Could not clear queue: "+err.Error())
+		return setErrorStatus(m, "Could not clear queue: "+err.Error())
 	}
 	m.Queue = nil
 	m.QueueSelected = 0
@@ -259,7 +264,7 @@ func enqueueQueueSelected(m Model, next bool) (Model, tea.Cmd) {
 // playback funnel). A no-op (with a status) on an empty queue.
 func startQueue(m Model) (Model, tea.Cmd) {
 	if len(m.Queue) == 0 {
-		return setStatus(m, "Queue is empty")
+		return setErrorStatus(m, "Queue is empty")
 	}
 	head := m.Queue[0]
 	item := playItem{

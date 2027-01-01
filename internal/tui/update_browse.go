@@ -121,6 +121,7 @@ func toggleView(m Model) Model {
 	m.VideoTab = source.TabVideos
 	m.Selected = 0
 	m.Status = nil
+	m.StatusKind = ""
 	m.Filter = ""
 	return m
 }
@@ -144,6 +145,7 @@ func startInput(m Model) (Model, tea.Cmd) {
 	m.Mode = ModeInput
 	m.Input = ""
 	m.Status = nil
+	m.StatusKind = ""
 	return m, nil
 }
 
@@ -261,6 +263,7 @@ func fetchVideosTab(m Model, url, name string, tab source.Tab) (Model, tea.Cmd) 
 		return channelResult{Videos: videos}
 	})
 	m.Status = &msg
+	m.StatusKind = StatusLoading
 	return m, tea.Batch(cmd, armStatus(msg))
 }
 
@@ -299,6 +302,7 @@ func fetchPlaylistVideos(m Model, url, title string, returnMode Mode) (Model, te
 		return playlistResult{Videos: videos}
 	})
 	m.Status = &msg
+	m.StatusKind = StatusLoading
 	return m, tea.Batch(cmd, armStatus(msg))
 }
 
@@ -340,6 +344,7 @@ func fetchLocalEntries(m Model, path, name string, stack []LocalSnapshot, return
 		return localResult{Entries: entries}
 	})
 	m.Status = &msg
+	m.StatusKind = StatusLoading
 	return m, tea.Batch(cmd, armStatus(msg))
 }
 
@@ -357,6 +362,7 @@ func confirmDeleteSelected(m Model) (Model, tea.Cmd) {
 	m.ConfirmReturn = m.Mode
 	m.Mode = ModeConfirm
 	m.Status = nil
+	m.StatusKind = ""
 	// Staging the confirm clears any prior status; a nil status arms no
 	// self-clear (nothing to clear).
 	return m, nil
@@ -456,7 +462,7 @@ func deleteSelected(m Model) (Model, tea.Cmd) {
 	m.Confirm = nil
 	m.Mode = m.ConfirmReturn
 	if err != nil {
-		return setStatus(m, "Delete failed: "+err.Error())
+		return setErrorStatus(m, "Delete failed: "+err.Error())
 	}
 	m.Selected = clampIndex(m.Selected, len(visibleList(m)))
 	return setStatus(m, status)
@@ -495,6 +501,7 @@ func deleteLocalEntry(m Model) (Model, tea.Cmd) {
 	m.LoadingReturn = ModeVideos
 	m.Mode = ModeLoading
 	m.Status = nil
+	m.StatusKind = ""
 
 	cmd := spawn(ref, func() tea.Msg {
 		if err := m.Deps.LocalFiles.Delete(contextOf(), dir, name); err != nil {
@@ -508,6 +515,7 @@ func deleteLocalEntry(m Model) (Model, tea.Cmd) {
 	})
 	msg := "Deleting " + name + "... (Esc to cancel)"
 	m.Status = &msg
+	m.StatusKind = StatusLoading
 	return m, tea.Batch(cmd, armStatus(msg))
 }
 
@@ -593,6 +601,7 @@ func videosEsc(m Model) Model {
 		m.Selected = 0
 		m.Filter = ""
 		m.Status = nil
+		m.StatusKind = ""
 		return m
 	}
 	if m.View == ViewLocals && len(m.LocalStack) > 0 {
@@ -603,6 +612,7 @@ func videosEsc(m Model) Model {
 		m.Selected = parent.Cursor
 		m.Filter = parent.Filter
 		m.Status = nil
+		m.StatusKind = ""
 		return m
 	}
 	if m.View == ViewLocals {
@@ -615,6 +625,7 @@ func videosEsc(m Model) Model {
 	m.VideoTab = source.TabVideos
 	m.Selected = 0
 	m.Status = nil
+	m.StatusKind = ""
 	m.Filter = ""
 	return m
 }
@@ -678,6 +689,7 @@ func switchTab(m Model, tab source.Tab) (Model, tea.Cmd) {
 		return channelResult{Videos: videos}
 	})
 	m.Status = &msg
+	m.StatusKind = StatusLoading
 	return m, tea.Batch(cmd, armStatus(msg))
 }
 
@@ -711,6 +723,7 @@ func openChannelPlaylistsLevel(m Model) (Model, tea.Cmd) {
 		return channelResult{Playlists: playlists}
 	})
 	m.Status = &msg
+	m.StatusKind = StatusLoading
 	return m, tea.Batch(cmd, armStatus(msg))
 }
 
@@ -749,6 +762,7 @@ func confirmDeleteLocalFile(m Model) (Model, tea.Cmd) {
 	m.ConfirmReturn = m.Mode
 	m.Mode = ModeConfirm
 	m.Status = nil
+	m.StatusKind = ""
 	return m, nil
 }
 
@@ -784,6 +798,7 @@ func refreshLocalEntries(m Model) (Model, tea.Cmd) {
 		return localResult{Entries: entries}
 	})
 	m.Status = &msg
+	m.StatusKind = StatusLoading
 	return m, tea.Batch(cmd, armStatus(msg))
 }
 
@@ -849,6 +864,7 @@ func handleInputKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.Mode = ModeList
 		m.Input = ""
 		m.Status = nil
+		m.StatusKind = ""
 		return m, nil
 	case tea.KeyEnter:
 		value := strings.TrimSpace(m.Input)
@@ -989,6 +1005,7 @@ func saveChannelPlaylist(m Model) (Model, tea.Cmd) {
 		return addResult{Err: err}
 	})
 	m.Status = &msg
+	m.StatusKind = StatusLoading
 	return m, tea.Batch(cmd, armStatus(msg))
 }
 
@@ -1028,6 +1045,7 @@ func closeChannelPlaylists(m Model) Model {
 	m.Selected = 0
 	m.Filter = ""
 	m.Status = nil
+	m.StatusKind = ""
 	return m
 }
 
@@ -1137,11 +1155,11 @@ func enqueueVideoRow(m Model, item playItem, next bool) (Model, tea.Cmd) {
 		_, err = m.Deps.Queue.Enqueue(qi)
 	}
 	if err != nil {
-		return setStatus(m, "Could not queue: "+err.Error())
+		return setErrorStatus(m, "Could not queue: "+err.Error())
 	}
 	queue, err := m.Deps.Queue.List()
 	if err != nil {
-		return setStatus(m, "Could not reload queue: "+err.Error())
+		return setErrorStatus(m, "Could not reload queue: "+err.Error())
 	}
 	m.Queue = queue
 	label := "Queued"

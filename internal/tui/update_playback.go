@@ -138,7 +138,7 @@ var stopPlayerWait = 3 * time.Second
 // have killed anything.
 func startPlay(m Model, item playItem) (Model, tea.Cmd) {
 	if refused, msg := takeover(m, item); refused {
-		return setStatus(m, msg)
+		return setErrorStatus(m, msg)
 	}
 
 	origin := OriginBrowse
@@ -172,6 +172,7 @@ func startPlay(m Model, item playItem) (Model, tea.Cmd) {
 			PositionMs:  checkpoint,
 		}
 		m.Status = nil
+		m.StatusKind = ""
 		return m, nil
 	}
 }
@@ -236,6 +237,7 @@ func launchPlay(m Model, item playItem, origin PlayOrigin, returnMode Mode, star
 	m.Resume = nil
 	m.PendingResume = nil
 	m.Status = nil
+	m.StatusKind = ""
 
 	history := m.Deps.History
 	url := item.URL
@@ -493,10 +495,10 @@ func stopPlaying(m Model) (Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.Playing.Control != ControlReady {
-		return setStatus(m, "Can't be interrupted")
+		return setErrorStatus(m, "Can't be interrupted")
 	}
 	cancelHandle(m.Playing.Ref)
-	return setStatus(m, "Stopping playback...")
+	return setLoadingStatus(m, "Stopping playback...")
 }
 
 // stopPlayer stops the running player, waits briefly for it to finish (and
@@ -626,7 +628,7 @@ func (m Model) commitPlayResult(msg playResult) (Model, tea.Cmd) {
 	playHandlesMu.Unlock()
 	if msg.Err != nil {
 		m.Mode = playReturnMode(m, playing.ReturnMode)
-		return setStatus(m, "Playback failed: "+msg.Err.Error())
+		return setErrorStatus(m, "Playback failed: "+msg.Err.Error())
 	}
 
 	// The final checkpoint: a stopped play persists its last folded position,
@@ -707,13 +709,13 @@ func advanceQueue(m Model, played *Playing) (Model, tea.Cmd) {
 		}
 		if removeID != 0 {
 			if err := m.Deps.Queue.Remove(removeID); err != nil {
-				return setStatus(m, "Could not advance queue: "+err.Error())
+				return setErrorStatus(m, "Could not advance queue: "+err.Error())
 			}
 		}
 		var err error
 		queue, err = m.Deps.Queue.List()
 		if err != nil {
-			return setStatus(m, "Could not reload queue: "+err.Error())
+			return setErrorStatus(m, "Could not reload queue: "+err.Error())
 		}
 	}
 	m.Queue = queue

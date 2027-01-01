@@ -66,6 +66,7 @@ func bookmarkVideoRow(m Model, url, title string) (Model, tea.Cmd) {
 		return bookmarkResult{}
 	})
 	m.Status = &msg
+	m.StatusKind = StatusLoading
 	return m, tea.Batch(cmd, armStatus(msg))
 }
 
@@ -77,11 +78,11 @@ func (m Model) commitBookmarkResult(msg bookmarkResult) (Model, tea.Cmd) {
 	}
 	m.BookmarkRequestRef = ""
 	if msg.Err != nil {
-		return setStatus(m, addError(msg.Err, targetBookmark))
+		return setErrorStatus(m, addError(msg.Err, targetBookmark))
 	}
 	bookmarks, err := m.Deps.Bookmarks.List()
 	if err != nil {
-		return setStatus(m, "failed to reload bookmarks: "+err.Error())
+		return setErrorStatus(m, "failed to reload bookmarks: "+err.Error())
 	}
 	m.Bookmarks = bookmarks
 	return setStatus(m, "Bookmarked")
@@ -124,6 +125,7 @@ func startAdd(m Model, value string) (Model, tea.Cmd) {
 		status = "Registering directory... (Esc to cancel)"
 	}
 	m.Status = &status
+	m.StatusKind = StatusLoading
 	return m, tea.Batch(cmd, armStatus(status))
 }
 
@@ -242,10 +244,10 @@ func (m Model) commitAddResult(msg addResult) (Model, tea.Cmd) {
 
 	if msg.Err != nil {
 		if saving {
-			return setStatus(m, addError(msg.Err, targetPlaylist))
+			return setErrorStatus(m, addError(msg.Err, targetPlaylist))
 		}
 		m.Mode = ModeInput
-		return setStatus(m, addError(msg.Err, m.viewAddTarget()))
+		return setErrorStatus(m, addError(msg.Err, m.viewAddTarget()))
 	}
 
 	if saving {
@@ -258,28 +260,28 @@ func (m Model) commitAddResult(msg addResult) (Model, tea.Cmd) {
 	case ViewBookmarks:
 		bookmarks, err := m.Deps.Bookmarks.List()
 		if err != nil {
-			return setStatus(m, "failed to reload bookmarks: "+err.Error())
+			return setErrorStatus(m, "failed to reload bookmarks: "+err.Error())
 		}
 		m.Bookmarks = bookmarks
 		return setStatus(m, "Added a bookmark")
 	case ViewSubscriptions:
 		subs, err := m.Deps.Subscriptions.List()
 		if err != nil {
-			return setStatus(m, "failed to reload subscriptions: "+err.Error())
+			return setErrorStatus(m, "failed to reload subscriptions: "+err.Error())
 		}
 		m.Subscriptions = subs
 		return setStatus(m, "Subscribed")
 	case ViewPlaylists:
 		playlists, err := m.Deps.Playlists.List()
 		if err != nil {
-			return setStatus(m, "failed to reload playlists: "+err.Error())
+			return setErrorStatus(m, "failed to reload playlists: "+err.Error())
 		}
 		m.Playlists = playlists
 		return setStatus(m, "Saved a playlist")
 	case ViewLocals:
 		locals, err := m.Deps.Locals.List()
 		if err != nil {
-			return setStatus(m, "failed to reload locals: "+err.Error())
+			return setErrorStatus(m, "failed to reload locals: "+err.Error())
 		}
 		m.Locals = locals
 		return setStatus(m, "Registered a directory")
