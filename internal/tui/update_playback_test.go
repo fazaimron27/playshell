@@ -589,7 +589,7 @@ func TestQueueOriginPlaysSilentlyAndAdvances(t *testing.T) {
 		{ID: 2, Title: "Q2", URL: "https://youtu.be/q2"},
 	}}
 	m := browseModel(t, Deps{Player: plays, Queue: q, History: hist})
-	qm, _ := openQueue(m)
+	qm := openQueueLoaded(t, m)
 
 	qm, cmd := startQueue(qm)
 	if qm.Mode != ModePlaying {
@@ -631,7 +631,7 @@ func TestQueueOriginDrainedStaysInModal(t *testing.T) {
 		{ID: 1, Title: "Q1", URL: "https://youtu.be/q1"},
 	}}
 	m := browseModel(t, Deps{Player: plays, Queue: q, History: &trackingHistory{}})
-	qm, _ := openQueue(m)
+	qm := openQueueLoaded(t, m)
 
 	qm, cmd := startQueue(qm)
 	go func() { _ = runCmd(t, cmd) }()
@@ -660,7 +660,7 @@ func TestQueueOriginStoppedReturnsToBrowseWithReason(t *testing.T) {
 		{ID: 2, Title: "Q2", URL: "https://youtu.be/q2"},
 	}}
 	m := browseModel(t, Deps{Player: plays, Queue: q, History: &trackingHistory{}})
-	qm, _ := openQueue(m)
+	qm := openQueueLoaded(t, m)
 
 	qm, cmd := startQueue(qm)
 	go func() { _ = runCmd(t, cmd) }()
@@ -684,7 +684,7 @@ func TestQueueOriginStoppedWithPositionReportsProgressSaved(t *testing.T) {
 		{ID: 1, Title: "Q1", URL: "https://youtu.be/q1"},
 	}}
 	m := browseModel(t, Deps{Player: plays, Queue: q, History: &trackingHistory{}})
-	qm, _ := openQueue(m)
+	qm := openQueueLoaded(t, m)
 
 	qm, cmd := startQueue(qm)
 	go func() { _ = runCmd(t, cmd) }()
@@ -835,7 +835,7 @@ func TestQueueOriginHonoursCheckpointSilently(t *testing.T) {
 		{ID: 1, Title: "Q1", URL: "https://youtu.be/q1"},
 	}}
 	m := browseModel(t, Deps{Player: plays, Queue: q, History: hist})
-	qm, _ := openQueue(m)
+	qm := openQueueLoaded(t, m)
 
 	qm, cmd := startQueue(qm)
 	if qm.Resume != nil {
@@ -994,7 +994,7 @@ func TestQueueOriginDrainedRestoresReturnMode(t *testing.T) {
 	}}
 	m := browseModel(t, Deps{Player: plays, Queue: q, History: &trackingHistory{}})
 	m.Mode = ModeExplore
-	qm, _ := openQueue(m)
+	qm := openQueueLoaded(t, m)
 	if qm.QueueReturn != ModeExplore {
 		t.Fatalf("QueueReturn = %v, want ModeExplore", qm.QueueReturn)
 	}
@@ -1025,7 +1025,7 @@ func TestQueueAdvanceRemovesPlayedItemByID(t *testing.T) {
 		{ID: 20, Title: "Q2", URL: "https://youtu.be/q2"},
 	}}
 	m := browseModel(t, Deps{Player: plays, Queue: q, History: &trackingHistory{}})
-	qm, _ := openQueue(m)
+	qm := openQueueLoaded(t, m)
 
 	qm, cmd := startQueue(qm)
 	go func() { _ = runCmd(t, cmd) }()
@@ -1060,7 +1060,7 @@ func TestFfplayQueueOriginUnknownExitAdvancesQueue(t *testing.T) {
 		{ID: 2, Title: "Q2", URL: "https://youtu.be/q2"},
 	}}
 	m := browseModel(t, Deps{Player: plays, Queue: q, History: &trackingHistory{}})
-	qm, _ := openQueue(m)
+	qm := openQueueLoaded(t, m)
 
 	qm, cmd := startQueue(qm)
 	go func() { _ = runCmd(t, cmd) }()
@@ -1085,7 +1085,7 @@ func TestNonFfplayQueueOriginUnknownExitDoesNotAdvance(t *testing.T) {
 		{ID: 2, Title: "Q2", URL: "https://youtu.be/q2"},
 	}}
 	m := browseModel(t, Deps{Player: plays, Queue: q, History: &trackingHistory{}})
-	qm, _ := openQueue(m)
+	qm := openQueueLoaded(t, m)
 
 	qm, cmd := startQueue(qm)
 	go func() { _ = runCmd(t, cmd) }()
@@ -1522,7 +1522,7 @@ func TestQFromQueueModalWithRunningPlayerStopsAndQuits(t *testing.T) {
 	awaitPlay(t, plays)
 	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressControl, Control: ControlReady})
 	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressPlaybackStage, StageName: player.StagePlaying})
-	qm, _ := openQueue(m)
+	qm := openQueueLoaded(t, m)
 
 	after, quitCmd := qm.Update(key("q"))
 	if after.Playing != nil {

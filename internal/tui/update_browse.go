@@ -447,42 +447,66 @@ func deleteSelected(m Model) (Model, tea.Cmd) {
 		return m, nil
 	}
 
-	var status string
-	var err error
-	switch m.View {
-	case ViewBookmarks:
-		err = m.Deps.Bookmarks.Delete(row.ID)
-		if err == nil {
-			m.Bookmarks, err = m.Deps.Bookmarks.List()
-		}
-		status = "Deleted"
-	case ViewSubscriptions:
-		err = m.Deps.Subscriptions.Delete(row.ID)
-		if err == nil {
-			m.Subscriptions, err = m.Deps.Subscriptions.List()
-		}
-		status = "Unsubscribed"
-	case ViewPlaylists:
-		err = m.Deps.Playlists.Delete(row.ID)
-		if err == nil {
-			m.Playlists, err = m.Deps.Playlists.List()
-		}
-		status = "Removed"
-	case ViewLocals:
-		err = m.Deps.Locals.Delete(row.ID)
-		if err == nil {
-			m.Locals, err = m.Deps.Locals.List()
-		}
-		status = "Removed"
-	}
-
+	// Delete and the re-read run in the spawned task: re-reading a large list
+	// scans the whole table, and Update must not block on it. The confirm
+	// closes now and commitDeleteDone fills the list in.
+	view := m.View
+	ref := newRef()
+	m.DeleteRequestRef = ref
 	m.Confirm = nil
 	m.Mode = m.ConfirmReturn
-	if err != nil {
-		return setErrorStatus(m, "Delete failed: "+err.Error())
+	deps := m.Deps
+	return m, spawn(ref, func() tea.Msg {
+		msg := deleteDoneMsg{View: view}
+		var err error
+		switch view {
+		case ViewBookmarks:
+			if err = deps.Bookmarks.Delete(row.ID); err == nil {
+				msg.Bookmarks, err = deps.Bookmarks.List()
+			}
+			msg.Status = "Deleted"
+		case ViewSubscriptions:
+			if err = deps.Subscriptions.Delete(row.ID); err == nil {
+				msg.Subscriptions, err = deps.Subscriptions.List()
+			}
+			msg.Status = "Unsubscribed"
+		case ViewPlaylists:
+			if err = deps.Playlists.Delete(row.ID); err == nil {
+				msg.Playlists, err = deps.Playlists.List()
+			}
+			msg.Status = "Removed"
+		case ViewLocals:
+			if err = deps.Locals.Delete(row.ID); err == nil {
+				msg.Locals, err = deps.Locals.List()
+			}
+			msg.Status = "Removed"
+		}
+		msg.Err = err
+		return msg
+	})
+}
+
+// commitDeleteDone folds a finished base-list delete into the model. A stale
+// ref (a newer delete superseded it) is dropped.
+func commitDeleteDone(m Model, msg deleteDoneMsg) (Model, tea.Cmd) {
+	if msg.Ref != m.DeleteRequestRef {
+		return m, nil
+	}
+	if msg.Err != nil {
+		return setErrorStatus(m, "Delete failed: "+msg.Err.Error())
+	}
+	switch msg.View {
+	case ViewBookmarks:
+		m.Bookmarks = msg.Bookmarks
+	case ViewSubscriptions:
+		m.Subscriptions = msg.Subscriptions
+	case ViewPlaylists:
+		m.Playlists = msg.Playlists
+	case ViewLocals:
+		m.Locals = msg.Locals
 	}
 	m.Selected = clampIndex(m.Selected, len(visibleList(m)))
-	return setStatus(m, status)
+	return setStatus(m, msg.Status)
 }
 
 // deleteLocalEntry runs the staged local-file delete: delete and re-read are
@@ -1093,9 +1117,16 @@ func saveChannelPlaylist(m Model) (Model, tea.Cmd) {
 	ref := newRef()
 	m.ChannelPlaylistSaveRef = ref
 	msg := "Saving " + title + "…"
+	deps := m.Deps
 	cmd := spawn(ref, func() tea.Msg {
-		_, err := m.Deps.Playlists.Add(url, title, channel)
-		return addResult{Label: title, Err: err}
+		_, err := deps.Playlists.Add(url, title, channel)
+		if err != nil {
+			return addResult{Label: title, Err: err}
+		}
+		// Re-read the list in the same task so a large table never stalls
+		// the commit on the UI goroutine.
+		playlists, reloadErr := deps.Playlists.List()
+		return addResult{Label: title, Reloaded: true, ReloadErr: reloadErr, Playlists: playlists}
 	})
 	m.Status = &msg
 	m.StatusKind = StatusLoading
@@ -1241,25 +1272,27 @@ func enqueueVideoRow(m Model, item playItem, next bool) (Model, tea.Cmd) {
 		Local:  item.Local,
 	}
 
-	var err error
-	if next {
-		_, err = m.Deps.Queue.EnqueueNext(qi)
-	} else {
-		_, err = m.Deps.Queue.Enqueue(qi)
-	}
-	if err != nil {
-		return setErrorStatus(m, "Couldn't queue that item")
-	}
-	queue, err := m.Deps.Queue.List()
-	if err != nil {
-		return setErrorStatus(m, "Could not reload queue: "+err.Error())
-	}
-	m.Queue = queue
 	label := "Queued"
 	if next {
 		label = "Playing next"
 	}
-	return setStatus(m, label+": "+item.Title)
+	ref := newRef()
+	m.QueueRequestRef = ref
+	deps := m.Deps
+	cmd := spawn(ref, func() tea.Msg {
+		var err error
+		if next {
+			_, err = deps.Queue.EnqueueNext(qi)
+		} else {
+			_, err = deps.Queue.Enqueue(qi)
+		}
+		if err != nil {
+			return queueOpMsg{Op: "enqueue", Err: err}
+		}
+		items, err := deps.Queue.List()
+		return queueOpMsg{Op: "enqueue", Items: items, Status: label + ": " + item.Title, Err: err, Reload: err != nil}
+	})
+	return m, cmd
 }
 
 // rowItem is the source-agnostic row the browse core reads: the id the

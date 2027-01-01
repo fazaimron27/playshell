@@ -169,7 +169,7 @@ func TestExploreBookmarkAndEnqueue(t *testing.T) {
 		t.Errorf("adds = %+v, want one add after bookmarking an explore row", bm.added)
 	}
 
-	m, _ = m.Update(key("n"))
+	m = step(t, m, key("n"))
 	if len(m.Queue) != 1 {
 		t.Errorf("Queue = %d, want 1 after enqueue-next", len(m.Queue))
 	}

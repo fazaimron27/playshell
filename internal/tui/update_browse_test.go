@@ -176,7 +176,7 @@ func TestLocalDeleteOnListRowUnregistersWithoutTouchingDisk(t *testing.T) {
 	if m.Confirm == nil || m.Confirm.Prompt != `Remove local directory "media"?` {
 		t.Fatalf("Confirm = %+v, want the local-directory remove prompt", m.Confirm)
 	}
-	m, _ = m.Update(key("y"))
+	m = step(t, m, key("y"))
 	if m.Mode != ModeList {
 		t.Errorf("Mode = %v, want ModeList after unregistering", m.Mode)
 	}
@@ -371,12 +371,12 @@ func TestEnqueueStatusWordingAndLocalDirectoryRefusal(t *testing.T) {
 		}},
 		Queue: q,
 	})
-	m, _ = m.Update(key("e"))
+	m = step(t, m, key("e"))
 	if statusText(m) != "Queued: A" {
 		t.Errorf("status after e = %q, want %q", statusText(m), "Queued: A")
 	}
 	m.Selected = 1
-	m, _ = m.Update(key("n"))
+	m = step(t, m, key("n"))
 	if statusText(m) != "Playing next: B" {
 		t.Errorf("status after n = %q, want %q", statusText(m), "Playing next: B")
 	}

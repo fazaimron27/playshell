@@ -26,7 +26,7 @@ func queueModel(t *testing.T, items []store.QueueItem) Model {
 
 func TestOpenQueueFromBrowseMode(t *testing.T) {
 	m := browseModel(t, Deps{})
-	q, _ := openQueue(m)
+	q := openQueueLoaded(t, m)
 
 	if q.Mode != ModeQueueManage {
 		t.Errorf("Mode = %v, want ModeQueueManage", q.Mode)
@@ -119,10 +119,10 @@ func TestQueueMoveUpMovesItem(t *testing.T) {
 		{ID: 2, Title: "B", URL: "https://youtu.be/b", Position: 2},
 	}}
 	m := browseModel(t, Deps{Queue: qs, Player: &recordingPlayer{}})
-	q, _ := openQueue(m)
+	q := openQueueLoaded(t, m)
 	q.QueueSelected = 1 // on B
 
-	q2, _ := q.Update(key("["))
+	q2 := step(t, q, key("["))
 	if qs.items[0].ID != 2 || qs.items[1].ID != 1 {
 		t.Errorf("after [ order = %d,%d, want 2,1", qs.items[0].ID, qs.items[1].ID)
 	}
@@ -131,7 +131,7 @@ func TestQueueMoveUpMovesItem(t *testing.T) {
 		t.Errorf("QueueSelected after [ = %d, want 0 (B moved up)", q2.QueueSelected)
 	}
 
-	q3, _ := q2.Update(key("]"))
+	q3 := step(t, q2, key("]"))
 	if qs.items[0].ID != 1 || qs.items[1].ID != 2 {
 		t.Errorf("after ] order = %d,%d, want 1,2", qs.items[0].ID, qs.items[1].ID)
 	}
@@ -146,7 +146,7 @@ func TestQueueRemoveStagedBehindConfirm(t *testing.T) {
 		{ID: 2, Title: "B", URL: "https://youtu.be/b"},
 	}}
 	m := browseModel(t, Deps{Queue: qs, Player: &recordingPlayer{}})
-	q, _ := openQueue(m)
+	q := openQueueLoaded(t, m)
 	q.QueueSelected = 1 // on B
 
 	q2, _ := q.Update(key("d"))
@@ -160,7 +160,7 @@ func TestQueueRemoveStagedBehindConfirm(t *testing.T) {
 		t.Errorf("ConfirmReturn = %v, want ModeQueueManage", q2.ConfirmReturn)
 	}
 
-	q3, _ := q2.Update(key("y"))
+	q3 := step(t, q2, key("y"))
 	if len(qs.items) != 1 || qs.items[0].ID != 1 {
 		t.Errorf("after confirm remove queue = %v, want only item 1", qs.items)
 	}
@@ -175,7 +175,7 @@ func TestQueueClearStagedBehindConfirm(t *testing.T) {
 		{ID: 2, Title: "B", URL: "https://youtu.be/b"},
 	}}
 	m := browseModel(t, Deps{Queue: qs, Player: &recordingPlayer{}})
-	q, _ := openQueue(m)
+	q := openQueueLoaded(t, m)
 
 	q2, _ := q.Update(key("c"))
 	if q2.Mode != ModeConfirm {
@@ -185,7 +185,7 @@ func TestQueueClearStagedBehindConfirm(t *testing.T) {
 		t.Fatalf("Confirm = %+v, want clear_queue", q2.Confirm)
 	}
 
-	q3, _ := q2.Update(key("y"))
+	q3 := step(t, q2, key("y"))
 	if len(qs.items) != 0 {
 		t.Errorf("after confirm clear queue = %v, want empty", qs.items)
 	}

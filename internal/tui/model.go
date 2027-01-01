@@ -287,6 +287,8 @@ type Model struct {
 	Queue             []store.QueueItem
 	QueueSelected     int
 	QueueReturn       Mode
+	QueueRequestRef   string
+	DeleteRequestRef  string
 	History           []store.HistoryItem
 	HistorySelected   int
 	HistoryReturn     Mode

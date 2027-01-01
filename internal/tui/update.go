@@ -128,6 +128,10 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return commitHistoryLoaded(m, msg)
 	case historyRemovedMsg:
 		return commitHistoryRemoved(m, msg)
+	case queueOpMsg:
+		return commitQueueOp(m, msg)
+	case deleteDoneMsg:
+		return commitDeleteDone(m, msg)
 	case historyRecordedMsg:
 		return rememberRecorded(m, msg), nil
 	case playResult:

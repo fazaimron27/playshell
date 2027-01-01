@@ -105,8 +105,8 @@ func TestHistoryEnqueueTailAndNext(t *testing.T) {
 	m.Deps.Queue = qs
 
 	h := openHistoryLoaded(t, m)
-	h2, _ := h.Update(key("e"))
-	h3, _ := h2.Update(key("n"))
+	h2 := step(t, h, key("e"))
+	h3 := step(t, h2, key("n"))
 
 	if len(qs.enqueued) != 2 {
 		t.Fatalf("e+n enqueued %d items, want 2", len(qs.enqueued))

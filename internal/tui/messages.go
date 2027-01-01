@@ -81,6 +81,43 @@ func (r historyRemovedMsg) withRef(ref string) tea.Msg {
 	return r
 }
 
+// queueOpMsg reports a queue store operation — openQueue's read, a remove,
+// a reorder, or an enqueue — that ran off Update. Each mutates and re-reads
+// the queue in the spawned task so a large queue never stalls a keystroke.
+type queueOpMsg struct {
+	Ref    string
+	Op     string // "open", "remove", "reorder", "enqueue"
+	Items  []store.QueueItem
+	Moved  int64  // reorder: the moved item's ID; the cursor follows it
+	Status string // enqueue: the success status to show
+	Err    error
+	Reload bool // Err came from the re-read, not the mutation
+}
+
+func (r queueOpMsg) withRef(ref string) tea.Msg {
+	r.Ref = ref
+	return r
+}
+
+// deleteDoneMsg reports a staged base-list delete: the row is gone and the
+// view's list was re-read. Both run in the spawned task; the modal closes
+// immediately and commitDeleteDone fills the list in.
+type deleteDoneMsg struct {
+	Ref           string
+	View          BaseView
+	Status        string
+	Bookmarks     []store.Bookmark
+	Subscriptions []store.Subscription
+	Playlists     []store.Playlist
+	Locals        []store.Local
+	Err           error
+}
+
+func (r deleteDoneMsg) withRef(ref string) tea.Msg {
+	r.Ref = ref
+	return r
+}
+
 // initLoadedMsg reports the lists loaded at startup. All six store reads run
 // in one spawned task so startup never blocks on a large table; history is
 // still guarded by HistoryRequestRef so an openHistory that raced the boot
@@ -179,6 +216,16 @@ type addResult struct {
 	// title, local name) so the success status reads "Added: <label>".
 	Label string
 	Err   error
+	// The list re-read after the add runs in the same spawned task, so a big
+	// list is never re-scanned on the UI goroutine. Reloaded reports that
+	// these fields are authoritative; a zero result (tests) falls back to the
+	// synchronous reload.
+	Reloaded      bool
+	ReloadErr     error
+	Bookmarks     []store.Bookmark
+	Subscriptions []store.Subscription
+	Playlists     []store.Playlist
+	Locals        []store.Local
 }
 
 func (r addResult) withRef(ref string) tea.Msg {
@@ -191,6 +238,11 @@ type bookmarkResult struct {
 	Ref   string
 	Title string
 	Err   error
+	// Bookmarks is the list re-read in the same spawned task (Reloaded marks
+	// it authoritative; a zero result falls back to the synchronous reload).
+	Reloaded  bool
+	ReloadErr error
+	Bookmarks []store.Bookmark
 }
 
 func (r bookmarkResult) withRef(ref string) tea.Msg {

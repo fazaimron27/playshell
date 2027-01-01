@@ -280,6 +280,36 @@ func pressRunes(t *testing.T, m Model, s string) Model {
 // guarantee (Batch runs concurrently), so element 0 is not a safe pick. When
 // several commands deliver messages, the first scan hit wins; tests pin one
 // expected type, so the scan is deterministic for what they assert.
+// drain runs a handler's returned command and feeds its result message back,
+// so a test can drive an async handler in one line. A lone status-clear arm
+// (setStatus's timer) is ignored: tests assert the status, not its expiry.
+func drain(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	if cmd == nil {
+		return m
+	}
+	res := runCmd(t, cmd)
+	if _, isClear := res.(statusClearMsg); isClear {
+		return m
+	}
+	m, _ = m.Update(res)
+	return m
+}
+
+// step runs Update and drains its command's result message.
+func step(t *testing.T, m Model, msg tea.Msg) Model {
+	t.Helper()
+	m, cmd := m.Update(msg)
+	return drain(t, m, cmd)
+}
+
+// openQueueLoaded runs openQueue and feeds its async read back.
+func openQueueLoaded(t *testing.T, m Model) Model {
+	t.Helper()
+	q, cmd := openQueue(m)
+	return drain(t, q, cmd)
+}
+
 // openHistoryLoaded runs openHistory and feeds its async load result back, so
 // a test sees the modal with its list filled the way the old inline read left
 // it. The load itself is spawned; this just drains it synchronously.
@@ -773,7 +803,7 @@ func TestConfirmYDeletesAndReloads(t *testing.T) {
 	m.Selected = 1
 
 	m, _ = m.Update(key("d"))
-	m, _ = m.Update(key("y"))
+	m = step(t, m, key("y"))
 
 	if m.Mode != ModeList {
 		t.Errorf("Mode = %v, want ModeList after delete", m.Mode)
@@ -1294,13 +1324,13 @@ func TestKeyEnqueueTailAndNext(t *testing.T) {
 		Queue: q,
 	})
 
-	m, _ = m.Update(key("e"))
+	m = step(t, m, key("e"))
 	if len(m.Queue) != 1 || m.Queue[0].Title != "A" || !strings.Contains(statusText(m), "Queued") {
 		t.Fatalf("after e: queue=%+v status=%v", m.Queue, m.Status)
 	}
 
 	m.Selected = 1
-	m, _ = m.Update(key("n"))
+	m = step(t, m, key("n"))
 	if len(m.Queue) != 2 {
 		t.Fatalf("after n: queue = %+v, want two items", m.Queue)
 	}

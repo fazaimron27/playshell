@@ -289,7 +289,7 @@ func TestSearchBookmarkAndEnqueue(t *testing.T) {
 		t.Errorf("adds = %+v, want one add after bookmarking a search result", bm.added)
 	}
 
-	m, _ = m.Update(key("e"))
+	m = step(t, m, key("e"))
 	if len(m.Queue) != 1 {
 		t.Errorf("Queue = %d, want 1 after enqueue", len(m.Queue))
 	}

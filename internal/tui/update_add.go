@@ -68,7 +68,10 @@ func bookmarkVideoRow(m Model, url, title string) (Model, tea.Cmd) {
 		if err != nil {
 			return bookmarkResult{Err: err}
 		}
-		return bookmarkResult{Title: added.Title}
+		// Re-read the list in the same task so a large table never stalls
+		// the commit on the UI goroutine.
+		bookmarks, reloadErr := m.Deps.Bookmarks.List()
+		return bookmarkResult{Title: added.Title, Reloaded: true, ReloadErr: reloadErr, Bookmarks: bookmarks}
 	})
 	m.Status = &msg
 	m.StatusKind = StatusLoading
@@ -84,6 +87,13 @@ func (m Model) commitBookmarkResult(msg bookmarkResult) (Model, tea.Cmd) {
 	m.BookmarkRequestRef = ""
 	if msg.Err != nil {
 		return setErrorStatus(m, "Bookmark failed: "+addError(msg.Err, targetBookmark))
+	}
+	if msg.Reloaded {
+		if msg.ReloadErr != nil {
+			return setErrorStatus(m, "failed to reload bookmarks: "+msg.ReloadErr.Error())
+		}
+		m.Bookmarks = msg.Bookmarks
+		return setStatus(m, "Bookmarked: "+msg.Title)
 	}
 	bookmarks, err := m.Deps.Bookmarks.List()
 	if err != nil {
@@ -104,21 +114,40 @@ func startAdd(m Model, value string) (Model, tea.Cmd) {
 	m.AddRequestRef = ref
 	m.Mode = ModeFetching
 
+	view := m.View
+	deps := m.Deps
 	var status string
 	cmd := spawn(ref, func() tea.Msg {
 		var label string
 		var err error
-		switch m.View {
+		switch view {
 		case ViewBookmarks:
-			label, err = addBookmarkRow(m.Deps, value)
+			label, err = addBookmarkRow(deps, value)
 		case ViewSubscriptions:
-			label, err = addSubscriptionRow(m.Deps, value)
+			label, err = addSubscriptionRow(deps, value)
 		case ViewPlaylists:
-			label, err = addPlaylistRow(m.Deps, value)
+			label, err = addPlaylistRow(deps, value)
 		case ViewLocals:
-			label, err = addLocalRow(m.Deps, value)
+			label, err = addLocalRow(deps, value)
 		}
-		return addResult{Label: label, Err: err}
+		msg := addResult{Label: label, Err: err}
+		if err != nil {
+			return msg
+		}
+		// Re-read the list in the same task so a large table never stalls
+		// the commit on the UI goroutine.
+		msg.Reloaded = true
+		switch view {
+		case ViewBookmarks:
+			msg.Bookmarks, msg.ReloadErr = deps.Bookmarks.List()
+		case ViewSubscriptions:
+			msg.Subscriptions, msg.ReloadErr = deps.Subscriptions.List()
+		case ViewPlaylists:
+			msg.Playlists, msg.ReloadErr = deps.Playlists.List()
+		case ViewLocals:
+			msg.Locals, msg.ReloadErr = deps.Locals.List()
+		}
+		return msg
 	})
 	switch m.View {
 	case ViewBookmarks:
@@ -269,6 +298,13 @@ func (m Model) commitAddResult(msg addResult) (Model, tea.Cmd) {
 	}
 
 	if saving {
+		if msg.Reloaded {
+			if msg.ReloadErr != nil {
+				return setErrorStatus(m, "failed to reload playlists: "+msg.ReloadErr.Error())
+			}
+			m.Playlists = msg.Playlists
+			return setStatus(m, "Saved playlist: "+msg.Label)
+		}
 		playlists, err := m.Deps.Playlists.List()
 		if err != nil {
 			return setErrorStatus(m, "failed to reload playlists: "+err.Error())
@@ -281,6 +317,13 @@ func (m Model) commitAddResult(msg addResult) (Model, tea.Cmd) {
 	m.Selected = 0
 	switch m.View {
 	case ViewBookmarks:
+		if msg.Reloaded {
+			if msg.ReloadErr != nil {
+				return setErrorStatus(m, "failed to reload bookmarks: "+msg.ReloadErr.Error())
+			}
+			m.Bookmarks = msg.Bookmarks
+			return setStatus(m, "Added: "+msg.Label)
+		}
 		bookmarks, err := m.Deps.Bookmarks.List()
 		if err != nil {
 			return setErrorStatus(m, "failed to reload bookmarks: "+err.Error())
@@ -288,6 +331,13 @@ func (m Model) commitAddResult(msg addResult) (Model, tea.Cmd) {
 		m.Bookmarks = bookmarks
 		return setStatus(m, "Added: "+msg.Label)
 	case ViewSubscriptions:
+		if msg.Reloaded {
+			if msg.ReloadErr != nil {
+				return setErrorStatus(m, "failed to reload subscriptions: "+msg.ReloadErr.Error())
+			}
+			m.Subscriptions = msg.Subscriptions
+			return setStatus(m, "Subscribed: "+msg.Label)
+		}
 		subs, err := m.Deps.Subscriptions.List()
 		if err != nil {
 			return setErrorStatus(m, "failed to reload subscriptions: "+err.Error())
@@ -295,6 +345,13 @@ func (m Model) commitAddResult(msg addResult) (Model, tea.Cmd) {
 		m.Subscriptions = subs
 		return setStatus(m, "Subscribed: "+msg.Label)
 	case ViewPlaylists:
+		if msg.Reloaded {
+			if msg.ReloadErr != nil {
+				return setErrorStatus(m, "failed to reload playlists: "+msg.ReloadErr.Error())
+			}
+			m.Playlists = msg.Playlists
+			return setStatus(m, "Added: "+msg.Label)
+		}
 		playlists, err := m.Deps.Playlists.List()
 		if err != nil {
 			return setErrorStatus(m, "failed to reload playlists: "+err.Error())
@@ -302,6 +359,13 @@ func (m Model) commitAddResult(msg addResult) (Model, tea.Cmd) {
 		m.Playlists = playlists
 		return setStatus(m, "Added: "+msg.Label)
 	case ViewLocals:
+		if msg.Reloaded {
+			if msg.ReloadErr != nil {
+				return setErrorStatus(m, "failed to reload locals: "+msg.ReloadErr.Error())
+			}
+			m.Locals = msg.Locals
+			return setStatus(m, "Added: "+msg.Label)
+		}
 		locals, err := m.Deps.Locals.List()
 		if err != nil {
 			return setErrorStatus(m, "failed to reload locals: "+err.Error())

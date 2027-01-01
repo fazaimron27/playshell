@@ -25,16 +25,75 @@ import (
 // Esc and refreshing the in-memory queue from the store (playmark's
 // open_queue/1). The cursor is clamped into the refreshed list.
 func openQueue(m Model) (Model, tea.Cmd) {
-	queue, err := m.Deps.Queue.List()
-	if err != nil {
-		return setErrorStatus(m, "Could not load queue: "+err.Error())
-	}
-	m.Queue = queue
-	m.QueueSelected = clampIndex(m.QueueSelected, len(queue))
+	// The read is spawned: the modal opens immediately and fills in when the
+	// list lands (a large queue scans off the UI goroutine). On error
+	// commitQueueOp closes the modal back to where it was opened from.
 	m.QueueReturn = m.Mode
 	m.Mode = ModeQueueManage
 	m.Status = nil
 	m.StatusKind = ""
+	m.QueueSelected = clampIndex(m.QueueSelected, len(m.Queue))
+	ref := newRef()
+	m.QueueRequestRef = ref
+	deps := m.Deps
+	return m, spawn(ref, func() tea.Msg {
+		items, err := deps.Queue.List()
+		return queueOpMsg{Op: "open", Items: items, Err: err}
+	})
+}
+
+// commitQueueOp folds a finished queue store operation into the model. A
+// stale ref (a newer operation superseded it) is dropped.
+func commitQueueOp(m Model, msg queueOpMsg) (Model, tea.Cmd) {
+	if msg.Ref != m.QueueRequestRef {
+		return m, nil
+	}
+	if msg.Err != nil {
+		switch msg.Op {
+		case "open":
+			if m.Mode == ModeQueueManage {
+				m.Mode = modeOrList(m.QueueReturn)
+			}
+			return setErrorStatus(m, "Could not load queue: "+msg.Err.Error())
+		case "remove":
+			if msg.Reload {
+				return setErrorStatus(m, "Could not reload queue: "+msg.Err.Error())
+			}
+			return setErrorStatus(m, "Could not remove from queue: "+msg.Err.Error())
+		case "reorder":
+			if msg.Reload {
+				return setErrorStatus(m, "Could not reload queue: "+msg.Err.Error())
+			}
+			return setErrorStatus(m, "Could not reorder queue: "+msg.Err.Error())
+		case "enqueue":
+			if msg.Reload {
+				return setErrorStatus(m, "Could not reload queue: "+msg.Err.Error())
+			}
+			return setErrorStatus(m, "Couldn't queue that item")
+		}
+		return setErrorStatus(m, msg.Err.Error())
+	}
+	m.Queue = msg.Items
+	m.QueueSelected = clampIndex(m.QueueSelected, len(msg.Items))
+	switch msg.Op {
+	case "open":
+		if m.Mode == ModeQueueManage {
+			m.Status = nil
+			m.StatusKind = ""
+		}
+	case "remove":
+		return setStatus(m, "Removed from queue")
+	case "reorder":
+		// The cursor follows the moved item, not the index it moved from.
+		for i, q := range msg.Items {
+			if q.ID == msg.Moved {
+				m.QueueSelected = i
+				break
+			}
+		}
+	case "enqueue":
+		return setStatus(m, msg.Status)
+	}
 	return m, nil
 }
 
@@ -141,22 +200,20 @@ func removeQueued(m Model) (Model, tea.Cmd) {
 		m.Confirm = nil
 		return m, nil
 	}
-	if err := m.Deps.Queue.Remove(item.ID); err != nil {
-		m.Confirm = nil
-		m.Mode = m.ConfirmReturn
-		return setErrorStatus(m, "Could not remove from queue: "+err.Error())
-	}
-	queue, err := m.Deps.Queue.List()
-	if err != nil {
-		m.Confirm = nil
-		m.Mode = m.ConfirmReturn
-		return setErrorStatus(m, "Could not reload queue: "+err.Error())
-	}
-	m.Queue = queue
-	m.QueueSelected = clampIndex(m.QueueSelected, len(queue))
+	// Remove and re-read run in the spawned task; the modal closes now and
+	// commitQueueOp reports the outcome.
+	ref := newRef()
+	m.QueueRequestRef = ref
 	m.Confirm = nil
 	m.Mode = m.ConfirmReturn
-	return setStatus(m, "Removed from queue")
+	deps := m.Deps
+	return m, spawn(ref, func() tea.Msg {
+		if err := deps.Queue.Remove(item.ID); err != nil {
+			return queueOpMsg{Op: "remove", Err: err}
+		}
+		items, err := deps.Queue.List()
+		return queueOpMsg{Op: "remove", Items: items, Err: err, Reload: err != nil}
+	})
 }
 
 // reorderQueue moves the selected item up or down through the store seam,
@@ -167,29 +224,22 @@ func reorderQueue(m Model, up bool) (Model, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
-	var err error
-	if up {
-		err = m.Deps.Queue.MoveUp(item.ID)
-	} else {
-		err = m.Deps.Queue.MoveDown(item.ID)
-	}
-	if err != nil {
-		return setErrorStatus(m, "Could not reorder queue: "+err.Error())
-	}
-	queue, err := m.Deps.Queue.List()
-	if err != nil {
-		return setErrorStatus(m, "Could not reload queue: "+err.Error())
-	}
-	m.Queue = queue
-	// The cursor follows the moved item, not the index it moved from.
-	m.QueueSelected = clampIndex(m.QueueSelected, len(queue))
-	for i, q := range queue {
-		if q.ID == item.ID {
-			m.QueueSelected = i
-			break
+	ref := newRef()
+	m.QueueRequestRef = ref
+	deps := m.Deps
+	return m, spawn(ref, func() tea.Msg {
+		var err error
+		if up {
+			err = deps.Queue.MoveUp(item.ID)
+		} else {
+			err = deps.Queue.MoveDown(item.ID)
 		}
-	}
-	return m, nil
+		if err != nil {
+			return queueOpMsg{Op: "reorder", Err: err}
+		}
+		items, err := deps.Queue.List()
+		return queueOpMsg{Op: "reorder", Items: items, Moved: item.ID, Err: err, Reload: err != nil}
+	})
 }
 
 // --- clearing ----------------------------------------------------------------------------
