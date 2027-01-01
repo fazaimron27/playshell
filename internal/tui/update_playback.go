@@ -194,7 +194,11 @@ func takeover(m Model, item playItem) (bool, string) {
 	if m.Playing.Control == ControlReady {
 		return false, ""
 	}
-	return true, "Can't be interrupted — press e to queue"
+	playerName := m.Playing.Player
+	if playerName == "" && m.Deps.Player != nil {
+		playerName = m.Deps.Player.Executable()
+	}
+	return true, playerName + " can't be interrupted — press e to queue"
 }
 
 // launchPlay starts the play for real: stops any outgoing player, stamps the

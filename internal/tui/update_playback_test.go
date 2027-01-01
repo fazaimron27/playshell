@@ -275,7 +275,7 @@ func TestTakeoverRefusesWhenPending(t *testing.T) {
 	if second.Playing != first.Playing {
 		t.Error("takeover replaced a play whose control is still pending; it should be refused")
 	}
-	if second.Status == nil || *second.Status != "Can't be interrupted — press e to queue" {
+	if second.Status == nil || *second.Status != "blockplayer can't be interrupted — press e to queue" {
 		t.Errorf("Status = %v, want the refusal status", second.Status)
 	}
 }
@@ -298,7 +298,7 @@ func TestTakeoverRefusesWhenUncontrollable(t *testing.T) {
 	if second.Playing.Ref != first.Playing.Ref {
 		t.Errorf("ref changed on uncontrollable refusal: %q vs %q", second.Playing.Ref, first.Playing.Ref)
 	}
-	if second.Status == nil || *second.Status != "Can't be interrupted — press e to queue" {
+	if second.Status == nil || *second.Status != "blockplayer can't be interrupted — press e to queue" {
 		t.Errorf("Status = %v, want the refusal status", second.Status)
 	}
 }

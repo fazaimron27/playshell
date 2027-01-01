@@ -1055,11 +1055,11 @@ func inputLabels(v BaseView) (title, placeholder string) {
 	case ViewSubscriptions:
 		return " Add subscription — paste a channel URL ", "https://www.youtube.com/@handle/videos"
 	case ViewPlaylists:
-		return " Add playlist — paste a YouTube playlist URL ", "https://www.youtube.com/playlist?list=..."
+		return " Add playlist — paste a YouTube playlist URL ", "https://www.youtube.com/playlist?list=…"
 	case ViewLocals:
 		return " Register directory — type a path ", "~/Videos"
 	default:
-		return " Add bookmark — paste a YouTube URL ", "https://www.youtube.com/watch?v=..."
+		return " Add bookmark — paste a YouTube URL ", "https://www.youtube.com/watch?v=…"
 	}
 }
 

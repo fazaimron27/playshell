@@ -321,9 +321,10 @@ func (m Model) commitSearchResult(msg searchResult) (Model, tea.Cmd) {
 // was opened from. The spawned task keeps running (nothing kills it), exactly
 // as the browse core's Esc cancels work (playmark's cancel_search/1).
 func cancelSearch(m Model) (Model, tea.Cmd) {
-	m.SearchRequestRef = ""
-	m.Mode = searchReturnMode(m)
-	return setStatus(m, "Canceled")
+	// playmark's cancel_search/1 routes through close_search/1, which clears
+	// the status rather than setting "Canceled".
+	m = closeSearch(m)
+	return m, nil
 }
 
 // closeSearch leaves the overlay and restores the mode it was opened from.

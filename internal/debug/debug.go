@@ -663,9 +663,9 @@ func (d *Debug) compareClients(ctx context.Context, url string, langs []string, 
 			}
 		}
 		if len(hits) == 0 {
-			fmt.Fprintf(w, "  -> no track matching %s on this client\n", formatLangs(langs))
+			fmt.Fprintf(w, "  → no track matching %s on this client\n", formatLangs(langs))
 		} else {
-			fmt.Fprintf(w, "  -> matching %s: %s\n", formatLangs(langs), strings.Join(hits, ", "))
+			fmt.Fprintf(w, "  → matching %s: %s\n", formatLangs(langs), strings.Join(hits, ", "))
 		}
 	}
 }
@@ -699,18 +699,18 @@ func (d *Debug) showSelection(ctx context.Context, url string, w io.Writer) {
 
 	switch track.Kind {
 	case player.TrackManual:
-		fmt.Fprintf(w, "  -> manual (uploader) track %q\n", track.Key)
+		fmt.Fprintf(w, "  → manual (uploader) track %q\n", track.Key)
 	case player.TrackTranslated:
 		target, source, ok := splitSourceKey(track.Key)
 		if ok && hasManualSource(probe.Subtitles, source) {
-			fmt.Fprintf(w, "  -> auto-translated track %q: %s machine-translated from the uploader's %s track\n", track.Key, target, source)
+			fmt.Fprintf(w, "  → auto-translated track %q: %s machine-translated from the uploader's %s track\n", track.Key, target, source)
 		} else {
-			fmt.Fprintf(w, "  -> auto-translated track %q: machine-translated from the auto-generated transcript\n", track.Key)
+			fmt.Fprintf(w, "  → auto-translated track %q: machine-translated from the auto-generated transcript\n", track.Key)
 		}
 	case player.TrackAuto:
-		fmt.Fprintf(w, "  -> auto-generated track %q (spoken language)\n", track.Key)
+		fmt.Fprintf(w, "  → auto-generated track %q (spoken language)\n", track.Key)
 	default:
-		fmt.Fprintln(w, "  -> nothing matches; plays without captions")
+		fmt.Fprintln(w, "  → nothing matches; plays without captions")
 	}
 }
 
@@ -761,7 +761,7 @@ func (d *Debug) probeDownload(ctx context.Context, url string, w io.Writer) {
 		size = info.Size()
 	}
 	fmt.Fprintf(w, "  wrote %s (%d bytes)\n", path, size)
-	fmt.Fprintf(w, "  -> mpv and VLC get --sub-file=%s\n", path)
+	fmt.Fprintf(w, "  → mpv and VLC get --sub-file=%s\n", path)
 	_ = player.Cleanup(path)
 }
 
