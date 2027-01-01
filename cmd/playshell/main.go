@@ -9,9 +9,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/jmoiron/sqlx"
 
@@ -86,8 +89,13 @@ func runTUI() error {
 	}
 	defer db.Close()
 
+	// SIGINT/SIGTERM cancel the program context so Bubble Tea tears down and
+	// restores the terminal cleanly (bmark-tui's signal.NotifyContext).
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	deps := buildDeps(db, settings)
-	return tui.Run(deps)
+	return tui.Run(ctx, deps)
 }
 
 // buildDeps wires the concrete stores, sources, and player into the TUI's

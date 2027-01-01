@@ -81,6 +81,17 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.Height = msg.Height
 		return m, nil
 	case tea.KeyMsg:
+		// Ctrl+C quits from every mode, including text fields and preparation
+		// (bmark-tui's global ctrl+c quit). In raw mode the terminal delivers
+		// it as a key rather than SIGINT, so without this it did nothing. A
+		// running player is stopped and its checkpoint awaited first, exactly
+		// as `q` does.
+		if msg.Type == tea.KeyCtrlC {
+			if m.Playing != nil {
+				m, _ = stopPlayer(m)
+			}
+			return m, tea.Quit
+		}
 		return m.handleKey(msg)
 	case statusClearMsg:
 		if m.Status != nil && *m.Status == msg.Status {
