@@ -932,8 +932,8 @@ func TestVideosBookmarkVideo(t *testing.T) {
 		t.Errorf("bookmark result err = %v, want nil", msg.Err)
 	}
 	m, _ = m.Update(msg)
-	if m.Status == nil || *m.Status != "Bookmarked" {
-		t.Errorf("Status = %v, want Bookmarked", m.Status)
+	if m.Status == nil || *m.Status != "Bookmarked: Fetched Title" {
+		t.Errorf("Status = %v, want Bookmarked: Fetched Title", m.Status)
 	}
 	if len(bm.added) != 1 || bm.added[0].Channel != "Chan" {
 		t.Errorf("adds = %+v, want one add carrying the oEmbed author", bm.added)

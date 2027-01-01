@@ -979,8 +979,8 @@ func TestFooterBorderedCenteredAndColored(t *testing.T) {
 		}
 	}
 	// Info status → green; error-looking status → red; both rendered in the footer.
-	ok := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Status: strPtr("Added a bookmark")})
-	if !strings.Contains(ok, "Added a bookmark") {
+	ok := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Status: strPtr("Added: Go Talk")})
+	if !strings.Contains(ok, "Added: Go Talk") {
 		t.Errorf("info status missing:\n%s", ok)
 	}
 	if errOut := View(Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Status: strPtr("Could not load videos: boom")}); !strings.Contains(errOut, "Could not load videos: boom") {

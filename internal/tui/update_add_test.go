@@ -32,7 +32,7 @@ func TestAddDispatchPerView(t *testing.T) {
 		{
 			view:   ViewBookmarks,
 			input:  "https://youtu.be/z",
-			status: "Added a bookmark",
+			status: "Added: Fetched Title",
 			storeOK: func(t *testing.T, d Deps) {
 				bm := d.Bookmarks.(*recordingBookmarkStore)
 				if len(bm.added) != 1 || bm.added[0].URL != "https://youtu.be/z" {
@@ -48,7 +48,7 @@ func TestAddDispatchPerView(t *testing.T) {
 		{
 			view:   ViewSubscriptions,
 			input:  "https://youtube.com/c/z",
-			status: "Subscribed",
+			status: "Subscribed: Resolved Channel",
 			storeOK: func(t *testing.T, d Deps) {
 				if d.Subscriptions.(*recordingSubscriptionStore) == nil {
 					t.Error("subscriptions store missing")
@@ -63,7 +63,7 @@ func TestAddDispatchPerView(t *testing.T) {
 		{
 			view:   ViewPlaylists,
 			input:  "https://youtube.com/playlist?list=ZZ",
-			status: "Saved a playlist",
+			status: "Added: Resolved Playlist",
 			storeOK: func(t *testing.T, d Deps) {
 				if d.Playlists.(*recordingPlaylistStore) == nil {
 					t.Error("playlists store missing")
@@ -78,7 +78,7 @@ func TestAddDispatchPerView(t *testing.T) {
 		{
 			view:   ViewLocals,
 			input:  "/other/media",
-			status: "Registered a directory",
+			status: "", // set below to "Added: <tempdir basename>"
 			storeOK: func(t *testing.T, d Deps) {
 				if d.Locals.(*recordingLocalStore) == nil {
 					t.Error("locals store missing")
@@ -101,9 +101,11 @@ func TestAddDispatchPerView(t *testing.T) {
 			m := browseModel(t, deps)
 			m.View = tc.view
 			input := tc.input
+			expectedStatus := tc.status
 			if tc.view == ViewLocals {
 				// A local add now requires an existing directory on disk.
 				input = t.TempDir()
+				expectedStatus = "Added: " + filepath.Base(input)
 			}
 			// A non-zero cursor proves the success commit resets it to 0.
 			m.Selected = 3
@@ -139,8 +141,8 @@ func TestAddDispatchPerView(t *testing.T) {
 			if m.AddRequestRef != "" {
 				t.Errorf("AddRequestRef = %q, want cleared after the commit", m.AddRequestRef)
 			}
-			if m.Status == nil || *m.Status != tc.status {
-				t.Errorf("Status = %v, want %q", m.Status, tc.status)
+			if m.Status == nil || *m.Status != expectedStatus {
+				t.Errorf("Status = %v, want %q", m.Status, expectedStatus)
 			}
 			tc.assertOn(t, m)
 		})
@@ -227,7 +229,7 @@ func TestBookmarkFromVideoRow(t *testing.T) {
 	if m.BookmarkRequestRef == "" {
 		t.Fatal("BookmarkRequestRef = empty, want a generation ref")
 	}
-	if m.Status == nil || !strings.Contains(*m.Status, "Bookmarking One...") {
+	if m.Status == nil || !strings.Contains(*m.Status, "Bookmarking One…") {
 		t.Errorf("Status = %v, want a Bookmarking status", m.Status)
 	}
 	m, _ = m.Update(runCmd(t, cmd))
@@ -237,8 +239,8 @@ func TestBookmarkFromVideoRow(t *testing.T) {
 	if m.BookmarkRequestRef != "" {
 		t.Errorf("BookmarkRequestRef = %q, want cleared after the commit", m.BookmarkRequestRef)
 	}
-	if m.Status == nil || !strings.Contains(*m.Status, "Bookmarked") {
-		t.Errorf("Status = %v, want Bookmarked", m.Status)
+	if m.Status == nil || !strings.Contains(*m.Status, "Bookmarked: Fetched Title") {
+		t.Errorf("Status = %v, want Bookmarked: Fetched Title", m.Status)
 	}
 	if m.Mode != ModeVideos {
 		t.Errorf("Mode = %v, want ModeVideos (the listing stays usable)", m.Mode)

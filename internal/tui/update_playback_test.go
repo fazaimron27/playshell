@@ -319,7 +319,7 @@ func TestStopPlayingRequestsStopAndStays(t *testing.T) {
 	if stopped.Playing == nil || stopped.Playing.Ref != m.Playing.Ref {
 		t.Fatalf("stopPlaying cleared or replaced the play: %+v", stopped.Playing)
 	}
-	if stopped.Status == nil || *stopped.Status != "Stopping playback..." {
+	if stopped.Status == nil || *stopped.Status != "Stopping playback…" {
 		t.Errorf("Status = %v, want the stop acknowledgement", stopped.Status)
 	}
 	// The X key reaches stopPlaying from a browse mode and stays there.
@@ -340,7 +340,7 @@ func TestStopPlayingRefusesUncontrollable(t *testing.T) {
 	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressControl, Control: ControlNone})
 
 	stopped, _ := stopPlaying(m)
-	if stopped.Status == nil || *stopped.Status != "Can't be interrupted" {
+	if stopped.Status == nil || *stopped.Status != "blockplayer can't be interrupted" {
 		t.Errorf("Status = %v, want the refusal", stopped.Status)
 	}
 	if stopped.Playing == nil {
@@ -1325,7 +1325,7 @@ func TestXKeyStopsPlayerAndStays(t *testing.T) {
 	if m2.Playing == nil {
 		t.Error("X cleared Playing; stopPlaying must leave it for the ordinary result path")
 	}
-	if m2.Status == nil || *m2.Status != "Stopping playback..." {
+	if m2.Status == nil || *m2.Status != "Stopping playback…" {
 		t.Errorf("Status = %v, want the stop acknowledgement", m2.Status)
 	}
 	select {

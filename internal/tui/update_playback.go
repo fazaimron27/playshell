@@ -560,10 +560,14 @@ func stopPlaying(m Model) (Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.Playing.Control != ControlReady {
-		return setErrorStatus(m, "Can't be interrupted")
+		playerName := m.Playing.Player
+		if playerName == "" && m.Deps.Player != nil {
+			playerName = m.Deps.Player.Executable()
+		}
+		return setErrorStatus(m, playerName+" can't be interrupted")
 	}
 	cancelHandle(m.Playing.Ref)
-	return setLoadingStatus(m, "Stopping playback...")
+	return setStatus(m, "Stopping playback…")
 }
 
 // stopPlayer stops the running player, waits briefly for it to finish (and

@@ -54,16 +54,21 @@ func bookmarkSelectedVideo(m Model) (Model, tea.Cmd) {
 func bookmarkVideoRow(m Model, url, title string) (Model, tea.Cmd) {
 	ref := newRef()
 	m.BookmarkRequestRef = ref
-	msg := "Bookmarking " + title + "..."
+	msg := "Bookmarking " + title + "…"
 	cmd := spawn(ref, func() tea.Msg {
-		_, author, err := m.Deps.Metadata.Fetch(contextOf(), url)
+		// Fetch the oEmbed title and channel (playmark's
+		// Bookmarks.add_bookmark(url) does the lookup itself), so a row whose
+		// list title is a flat-playlist fallback still stores the
+		// original-language title.
+		fetchedTitle, author, err := m.Deps.Metadata.Fetch(contextOf(), url)
 		if err != nil {
 			return bookmarkResult{Err: err}
 		}
-		if _, err := m.Deps.Bookmarks.Add(url, title, author); err != nil {
+		added, err := m.Deps.Bookmarks.Add(url, fetchedTitle, author)
+		if err != nil {
 			return bookmarkResult{Err: err}
 		}
-		return bookmarkResult{}
+		return bookmarkResult{Title: added.Title}
 	})
 	m.Status = &msg
 	m.StatusKind = StatusLoading
@@ -78,14 +83,14 @@ func (m Model) commitBookmarkResult(msg bookmarkResult) (Model, tea.Cmd) {
 	}
 	m.BookmarkRequestRef = ""
 	if msg.Err != nil {
-		return setErrorStatus(m, addError(msg.Err, targetBookmark))
+		return setErrorStatus(m, "Bookmark failed: "+addError(msg.Err, targetBookmark))
 	}
 	bookmarks, err := m.Deps.Bookmarks.List()
 	if err != nil {
 		return setErrorStatus(m, "failed to reload bookmarks: "+err.Error())
 	}
 	m.Bookmarks = bookmarks
-	return setStatus(m, "Bookmarked")
+	return setStatus(m, "Bookmarked: "+msg.Title)
 }
 
 // --- adding a bookmark, subscription, playlist, or local ----------------------------
@@ -101,28 +106,29 @@ func startAdd(m Model, value string) (Model, tea.Cmd) {
 
 	var status string
 	cmd := spawn(ref, func() tea.Msg {
+		var label string
 		var err error
 		switch m.View {
 		case ViewBookmarks:
-			err = addBookmarkRow(m.Deps, value)
+			label, err = addBookmarkRow(m.Deps, value)
 		case ViewSubscriptions:
-			err = addSubscriptionRow(m.Deps, value)
+			label, err = addSubscriptionRow(m.Deps, value)
 		case ViewPlaylists:
-			err = addPlaylistRow(m.Deps, value)
+			label, err = addPlaylistRow(m.Deps, value)
 		case ViewLocals:
-			err = addLocalRow(m.Deps, value)
+			label, err = addLocalRow(m.Deps, value)
 		}
-		return addResult{Err: err}
+		return addResult{Label: label, Err: err}
 	})
 	switch m.View {
 	case ViewBookmarks:
-		status = "Fetching metadata... (Esc to cancel)"
+		status = "Fetching metadata… (Esc to cancel)"
 	case ViewSubscriptions:
-		status = "Adding channel... (Esc to cancel)"
+		status = "Adding channel… (Esc to cancel)"
 	case ViewPlaylists:
-		status = "Adding playlist... (Esc to cancel)"
+		status = "Adding playlist… (Esc to cancel)"
 	case ViewLocals:
-		status = "Registering directory... (Esc to cancel)"
+		status = "Registering directory… (Esc to cancel)"
 	}
 	m.Status = &status
 	m.StatusKind = StatusLoading
@@ -132,70 +138,82 @@ func startAdd(m Model, value string) (Model, tea.Cmd) {
 // addBookmarkRow mirrors Playmark.Bookmarks.add_bookmark/1: trim, validate the
 // URL as a YouTube video URL before any network call, fetch oEmbed metadata
 // (title and channel), then insert.
-func addBookmarkRow(deps Deps, raw string) error {
+func addBookmarkRow(deps Deps, raw string) (string, error) {
 	url := strings.TrimSpace(raw)
 	if err := youtube.Validate(url); err != nil {
-		return err
+		return "", err
 	}
 	title, channel, err := deps.Metadata.Fetch(contextOf(), url)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = deps.Bookmarks.Add(url, title, channel)
-	return err
+	added, err := deps.Bookmarks.Add(url, title, channel)
+	if err != nil {
+		return "", err
+	}
+	return added.Title, nil
 }
 
 // addSubscriptionRow mirrors Playmark.Subscriptions.add_subscription/1: trim,
 // canonicalize the channel URL, validate it, resolve the channel name, then
 // insert.
-func addSubscriptionRow(deps Deps, raw string) error {
+func addSubscriptionRow(deps Deps, raw string) (string, error) {
 	url, err := youtube.CanonicalChannelURL(strings.TrimSpace(raw))
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := youtube.Validate(url); err != nil {
-		return err
+		return "", err
 	}
 	name, err := deps.Channel.Name(contextOf(), url)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = deps.Subscriptions.Add(url, name)
-	return err
+	added, err := deps.Subscriptions.Add(url, name)
+	if err != nil {
+		return "", err
+	}
+	return added.Name, nil
 }
 
 // addPlaylistRow mirrors Playmark.Playlists.add_playlist/1: canonicalize the
 // playlist URL (requires list=), validate it, resolve the playlist title and
 // channel, then insert.
-func addPlaylistRow(deps Deps, raw string) error {
+func addPlaylistRow(deps Deps, raw string) (string, error) {
 	url, err := youtube.CanonicalPlaylistURL(strings.TrimSpace(raw))
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := youtube.Validate(url); err != nil {
-		return err
+		return "", err
 	}
 	meta, err := deps.YouTubePlaylist.Metadata(contextOf(), url)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = deps.Playlists.Add(url, meta.Title, meta.Channel)
-	return err
+	added, err := deps.Playlists.Add(url, meta.Title, meta.Channel)
+	if err != nil {
+		return "", err
+	}
+	return added.Title, nil
 }
 
 // addLocalRow mirrors Playmark.Locals.add_local/1: trim, expand the path,
 // confirm it is a directory on disk, then register the expanded path with its
 // basename as the name.
-func addLocalRow(deps Deps, raw string) error {
+func addLocalRow(deps Deps, raw string) (string, error) {
 	path, err := expandPath(strings.TrimSpace(raw))
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := requireDirectory(path, os.Stat); err != nil {
-		return err
+		return "", err
 	}
-	_, err = deps.Locals.Add(path, filepath.Base(path))
-	return err
+	added, err := deps.Locals.Add(path, filepath.Base(path))
+	if err != nil {
+		return "", err
+	}
+	return added.Name, nil
 }
 
 // expandPath mirrors Elixir's Path.expand/1: a leading "~" is replaced with
@@ -251,7 +269,12 @@ func (m Model) commitAddResult(msg addResult) (Model, tea.Cmd) {
 	}
 
 	if saving {
-		return setStatus(m, "Saved a playlist")
+		playlists, err := m.Deps.Playlists.List()
+		if err != nil {
+			return setErrorStatus(m, "failed to reload playlists: "+err.Error())
+		}
+		m.Playlists = playlists
+		return setStatus(m, "Saved playlist: "+msg.Label)
 	}
 
 	m.Mode = ModeList
@@ -263,28 +286,28 @@ func (m Model) commitAddResult(msg addResult) (Model, tea.Cmd) {
 			return setErrorStatus(m, "failed to reload bookmarks: "+err.Error())
 		}
 		m.Bookmarks = bookmarks
-		return setStatus(m, "Added a bookmark")
+		return setStatus(m, "Added: "+msg.Label)
 	case ViewSubscriptions:
 		subs, err := m.Deps.Subscriptions.List()
 		if err != nil {
 			return setErrorStatus(m, "failed to reload subscriptions: "+err.Error())
 		}
 		m.Subscriptions = subs
-		return setStatus(m, "Subscribed")
+		return setStatus(m, "Subscribed: "+msg.Label)
 	case ViewPlaylists:
 		playlists, err := m.Deps.Playlists.List()
 		if err != nil {
 			return setErrorStatus(m, "failed to reload playlists: "+err.Error())
 		}
 		m.Playlists = playlists
-		return setStatus(m, "Saved a playlist")
+		return setStatus(m, "Added: "+msg.Label)
 	case ViewLocals:
 		locals, err := m.Deps.Locals.List()
 		if err != nil {
 			return setErrorStatus(m, "failed to reload locals: "+err.Error())
 		}
 		m.Locals = locals
-		return setStatus(m, "Registered a directory")
+		return setStatus(m, "Added: "+msg.Label)
 	}
 	return setStatus(m, "Added")
 }

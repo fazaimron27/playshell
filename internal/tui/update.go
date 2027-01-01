@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -273,7 +274,7 @@ func (m Model) commitChannelResult(msg channelResult) (Model, tea.Cmd) {
 		return m, nil
 	}
 	if msg.Err != nil {
-		return m.commitChannelError(msg.Err)
+		return m.commitChannelError(msg.Err, msg.Tab)
 	}
 
 	if msg.Playlists != nil {
@@ -304,6 +305,12 @@ func (m Model) commitChannelResult(msg channelResult) (Model, tea.Cmd) {
 	}
 
 	tab := m.VideoTab
+	if msg.Tab == source.TabStreams {
+		// A Videos fetch that fell back to Streams reports the tab it really
+		// came from (playmark's result_tab).
+		tab = source.TabStreams
+		m.VideoTab = source.TabStreams
+	}
 	name := ""
 	if m.ChannelName != nil {
 		name = *m.ChannelName
@@ -336,9 +343,9 @@ func (m Model) commitChannelResult(msg channelResult) (Model, tea.Cmd) {
 // playlists: ..."); a videos load returns to channel_playlists when that was
 // where it came from, keeps an already-open videos listing, and otherwise
 // falls back to the list ("Could not load videos/streams: ...").
-func (m Model) commitChannelError(err error) (Model, tea.Cmd) {
+func (m Model) commitChannelError(err error, tab source.Tab) (Model, tea.Cmd) {
 	label := "videos"
-	if m.VideoTab == source.TabStreams {
+	if tab == source.TabStreams || m.VideoTab == source.TabStreams {
 		label = "streams"
 	}
 	m.ChannelRequestRef = ""
@@ -434,6 +441,11 @@ func (m Model) commitLocalResult(msg localResult) (Model, tea.Cmd) {
 			// reason, so the directory wording below would misattribute it.
 			// The cached rows stay as they were.
 			return setErrorStatus(m, msg.Err.Error())
+		}
+		if m.LocalRoot != nil && m.LocalPath != nil && *m.LocalPath != *m.LocalRoot {
+			// A subfolder's read failure names the folder, not the registered
+			// root (playmark's local_entries_error/2).
+			return setErrorStatus(m, "Local folder \""+filepath.Base(*m.LocalPath)+"\" is unavailable: "+msg.Err.Error())
 		}
 		name := ""
 		if m.LocalRootName != nil {

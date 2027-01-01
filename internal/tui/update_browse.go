@@ -245,6 +245,9 @@ func loadVideos(m Model) (Model, tea.Cmd) {
 // LoadingReturn remembers where Esc lands when the fetch is canceled.
 func fetchVideosTab(m Model, url, name string, tab source.Tab) (Model, tea.Cmd) {
 	ref := newRef()
+	// Initial open from the list may fall back to Streams when the channel has
+	// no Videos tab (playmark's fallback_to_streams? guard).
+	fallbackToStreams := m.Mode == ModeList && tab == source.TabVideos
 	m.ChannelRequestRef = ref
 	m.LoadingReturn = m.Mode
 	m.Mode = ModeLoading
@@ -253,14 +256,19 @@ func fetchVideosTab(m Model, url, name string, tab source.Tab) (Model, tea.Cmd) 
 	if tab == source.TabStreams {
 		label = "streams"
 	}
-	msg := loadLabel(label) + " from " + name
+	msg := "Loading " + label + " from " + name + "… (Esc to cancel)"
 
 	cmd := spawn(ref, func() tea.Msg {
 		videos, err := m.Deps.Channel.ListVideos(contextOf(), url, tab)
-		if err != nil {
-			return channelResult{Err: err}
+		resultTab := tab
+		if err != nil && fallbackToStreams && strings.Contains(err.Error(), "This channel does not have a videos tab") {
+			videos, err = m.Deps.Channel.ListVideos(contextOf(), url, source.TabStreams)
+			resultTab = source.TabStreams
 		}
-		return channelResult{Videos: videos}
+		if err != nil {
+			return channelResult{Err: err, Tab: resultTab}
+		}
+		return channelResult{Videos: videos, Tab: resultTab}
 	})
 	m.Status = &msg
 	m.StatusKind = StatusLoading
@@ -292,7 +300,7 @@ func fetchPlaylistVideos(m Model, url, title string, returnMode Mode) (Model, te
 	m.LoadingReturn = returnMode
 	m.Mode = ModeLoading
 
-	msg := loadLabel("videos") + " " + title
+	msg := "Loading " + title + "… (Esc to cancel)"
 
 	cmd := spawn(ref, func() tea.Msg {
 		videos, err := m.Deps.YouTubePlaylist.ListVideos(contextOf(), url)
@@ -334,7 +342,7 @@ func fetchLocalEntries(m Model, path, name string, stack []LocalSnapshot, return
 	m.LoadingReturn = returnMode
 	m.Mode = ModeLoading
 
-	msg := loadLabel("folder") + " " + name
+	msg := "Reading " + name + "… (Esc to cancel)"
 
 	cmd := spawn(ref, func() tea.Msg {
 		entries, err := m.Deps.LocalFiles.ListEntries(contextOf(), path)
@@ -513,7 +521,7 @@ func deleteLocalEntry(m Model) (Model, tea.Cmd) {
 		}
 		return localResult{Entries: entries}
 	})
-	msg := "Deleting " + name + "... (Esc to cancel)"
+	msg := "Deleting " + name + "… (Esc to cancel)"
 	m.Status = &msg
 	m.StatusKind = StatusLoading
 	return m, tea.Batch(cmd, armStatus(msg))
@@ -679,14 +687,14 @@ func switchTab(m Model, tab source.Tab) (Model, tea.Cmd) {
 	if tab == source.TabStreams {
 		label = "streams"
 	}
-	msg := loadLabel(label) + " from " + name
+	msg := "Loading " + label + " from " + name + "… (Esc to cancel)"
 
 	cmd := spawn(ref, func() tea.Msg {
 		videos, err := m.Deps.Channel.ListVideos(contextOf(), *m.ChannelURL, m.VideoTab)
 		if err != nil {
-			return channelResult{Err: err}
+			return channelResult{Err: err, Tab: m.VideoTab}
 		}
-		return channelResult{Videos: videos}
+		return channelResult{Videos: videos, Tab: m.VideoTab}
 	})
 	m.Status = &msg
 	m.StatusKind = StatusLoading
@@ -714,7 +722,7 @@ func openChannelPlaylistsLevel(m Model) (Model, tea.Cmd) {
 	m.ChannelPlaylistsRequestRef = ref
 	m.Mode = ModeChannelPlaylistsLoading
 
-	msg := loadLabel("playlists") + " from " + name
+	msg := "Loading playlists from " + name + "… (Esc to cancel)"
 	cmd := spawn(ref, func() tea.Msg {
 		playlists, err := m.Deps.Channel.ListPlaylists(contextOf(), *m.ChannelURL)
 		if err != nil {
@@ -789,7 +797,7 @@ func refreshLocalEntries(m Model) (Model, tea.Cmd) {
 	m.LoadingReturn = ModeVideos
 	m.Mode = ModeLoading
 
-	msg := loadLabel("folder") + " " + name
+	msg := "Refreshing " + name + "… (Esc to cancel)"
 	cmd := spawn(ref, func() tea.Msg {
 		entries, err := m.Deps.LocalFiles.ListEntries(contextOf(), dir)
 		if err != nil {
@@ -1002,7 +1010,7 @@ func saveChannelPlaylist(m Model) (Model, tea.Cmd) {
 	msg := "Saving " + title + "…"
 	cmd := spawn(ref, func() tea.Msg {
 		_, err := m.Deps.Playlists.Add(url, title, channel)
-		return addResult{Err: err}
+		return addResult{Label: title, Err: err}
 	})
 	m.Status = &msg
 	m.StatusKind = StatusLoading
@@ -1155,7 +1163,7 @@ func enqueueVideoRow(m Model, item playItem, next bool) (Model, tea.Cmd) {
 		_, err = m.Deps.Queue.Enqueue(qi)
 	}
 	if err != nil {
-		return setErrorStatus(m, "Could not queue: "+err.Error())
+		return setErrorStatus(m, "Couldn't queue that item")
 	}
 	queue, err := m.Deps.Queue.List()
 	if err != nil {

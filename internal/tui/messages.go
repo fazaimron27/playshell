@@ -57,7 +57,10 @@ type channelResult struct {
 	Ref       string
 	Videos    []source.Video
 	Playlists []source.PlaylistContainer
-	Err       error
+	// Tab is the tab the videos actually came from: a Videos fetch that fell
+	// back to Streams reports TabStreams so the commit sets video_tab to match.
+	Tab source.Tab
+	Err error
 }
 
 func (r channelResult) withRef(ref string) tea.Msg {
@@ -120,7 +123,10 @@ func (r exploreResult) withRef(ref string) tea.Msg {
 // here only carries the failure, if any.
 type addResult struct {
 	Ref string
-	Err error
+	// Label names what was added (bookmark title, subscription name, playlist
+	// title, local name) so the success status reads "Added: <label>".
+	Label string
+	Err   error
 }
 
 func (r addResult) withRef(ref string) tea.Msg {
@@ -130,8 +136,9 @@ func (r addResult) withRef(ref string) tea.Msg {
 
 // bookmarkResult reports bookmarking a video row.
 type bookmarkResult struct {
-	Ref string
-	Err error
+	Ref   string
+	Title string
+	Err   error
 }
 
 func (r bookmarkResult) withRef(ref string) tea.Msg {
