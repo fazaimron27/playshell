@@ -188,21 +188,40 @@ func removeHistory(m Model) (Model, tea.Cmd) {
 		m.Confirm = nil
 		return m, nil
 	}
-	if err := m.Deps.History.Remove(item.ID); err != nil {
-		m.Confirm = nil
-		m.Mode = m.ConfirmReturn
-		return setErrorStatus(m, "Could not remove from history: "+err.Error())
-	}
-	history, err := m.Deps.History.List()
-	if err != nil {
-		m.Confirm = nil
-		m.Mode = m.ConfirmReturn
-		return setErrorStatus(m, "Could not reload history: "+err.Error())
-	}
-	m.History = history
-	m.HistorySelected = clampIndex(m.HistorySelected, len(history))
+	// The remove and the re-read both run in the spawned task: re-reading a
+	// large history scans the whole table (~25ms at 10k rows), and Update must
+	// not block on it. The modal closes immediately; commitHistoryRemoved
+	// fills the list in when the result lands.
+	ref := newRef()
+	m.HistoryRequestRef = ref
 	m.Confirm = nil
 	m.Mode = m.ConfirmReturn
+	deps := m.Deps
+	return m, spawn(ref, func() tea.Msg {
+		if err := deps.History.Remove(item.ID); err != nil {
+			return historyRemovedMsg{Err: err}
+		}
+		items, err := deps.History.List()
+		return historyRemovedMsg{Items: items, Err: err, Reload: err != nil}
+	})
+}
+
+// commitHistoryRemoved folds a finished removal into the model. A stale ref
+// (a newer history read superseded it) is dropped.
+func commitHistoryRemoved(m Model, msg historyRemovedMsg) (Model, tea.Cmd) {
+	if msg.Ref != m.HistoryRequestRef {
+		return m, nil
+	}
+	m.HistoryLoading = false
+	if msg.Err != nil {
+		text := "Could not remove from history: "
+		if msg.Reload {
+			text = "Could not reload history: "
+		}
+		return setErrorStatus(m, text+msg.Err.Error())
+	}
+	m.History = msg.Items
+	m.HistorySelected = clampIndex(m.HistorySelected, len(m.History))
 	return setStatus(m, "Removed from history")
 }
 

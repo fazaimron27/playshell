@@ -200,7 +200,8 @@ func TestInitLoadsContextLists(t *testing.T) {
 		History:       fakeHistoryStore{},
 	}
 
-	m, _ := Init(deps)
+	m, cmd := Init(deps)
+	m, _ = m.Update(runCmd(t, cmd))
 
 	if m.View != ViewBookmarks {
 		t.Errorf("View = %v, want ViewBookmarks", m.View)
@@ -278,7 +279,7 @@ func TestInitQueueAndHistoryLoaded(t *testing.T) {
 func TestInitStoreErrorSurfacedInStatus(t *testing.T) {
 	sentinel := errors.New("db closed")
 
-	m, _ := Init(Deps{
+	m, cmd := Init(Deps{
 		Bookmarks:     fakeBookmarkStore{err: sentinel},
 		Subscriptions: fakeSubscriptionStore{},
 		Playlists:     fakePlaylistStore{},
@@ -286,6 +287,7 @@ func TestInitStoreErrorSurfacedInStatus(t *testing.T) {
 		Queue:         &fakeQueueStore{},
 		History:       fakeHistoryStore{},
 	})
+	m, _ = m.Update(runCmd(t, cmd))
 
 	if m.Status == nil {
 		t.Fatal("Status = nil, want an error message")

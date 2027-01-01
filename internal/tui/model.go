@@ -416,55 +416,53 @@ func Init(deps Deps) (Model, tea.Cmd) {
 		View: ViewBookmarks,
 		Mode: ModeList,
 	}
-
-	steps := []struct {
-		name string
-		load func() error
-	}{
-		{"bookmarks", func() error {
-			b, err := deps.Bookmarks.List()
-			m.Bookmarks = b
-			return err
-		}},
-		{"subscriptions", func() error {
-			s, err := deps.Subscriptions.List()
-			m.Subscriptions = s
-			return err
-		}},
-		{"playlists", func() error {
-			p, err := deps.Playlists.List()
-			m.Playlists = p
-			return err
-		}},
-		{"locals", func() error {
-			l, err := deps.Locals.List()
-			m.Locals = l
-			return err
-		}},
-		{"queue", func() error {
-			q, err := deps.Queue.List()
-			m.Queue = q
-			return err
-		}},
-	}
-
-	for _, step := range steps {
-		if err := step.load(); err != nil && m.Status == nil {
-			msg := fmt.Sprintf("failed to load %s: %v", step.name, err)
-			m.Status = &msg
-			m.StatusKind = StatusError
-		}
-	}
-
-	// History is loaded asynchronously: it is the one list that grows without
-	// bound, and a synchronous read of a large log would stall startup on the
-	// UI goroutine.
+	// Every list read runs in the spawned task: a large table (a 10k-row
+	// history or bookmark list takes ~25ms to scan from SQLite) must not stall
+	// startup on the UI goroutine. commitInitLoaded fills the model in.
 	ref := newRef()
 	m.HistoryRequestRef = ref
 	m.HistoryLoading = true
-	historyCmd := spawn(ref, func() tea.Msg {
-		h, err := deps.History.List()
-		return historyLoadedMsg{Items: h, Err: err}
+	return m, spawn(ref, func() tea.Msg {
+		msg := initLoadedMsg{}
+		var err error
+		if msg.Bookmarks, err = deps.Bookmarks.List(); err != nil {
+			msg.Errors = append(msg.Errors, fmt.Sprintf("failed to load bookmarks: %v", err))
+		}
+		if msg.Subscriptions, err = deps.Subscriptions.List(); err != nil {
+			msg.Errors = append(msg.Errors, fmt.Sprintf("failed to load subscriptions: %v", err))
+		}
+		if msg.Playlists, err = deps.Playlists.List(); err != nil {
+			msg.Errors = append(msg.Errors, fmt.Sprintf("failed to load playlists: %v", err))
+		}
+		if msg.Locals, err = deps.Locals.List(); err != nil {
+			msg.Errors = append(msg.Errors, fmt.Sprintf("failed to load locals: %v", err))
+		}
+		if msg.Queue, err = deps.Queue.List(); err != nil {
+			msg.Errors = append(msg.Errors, fmt.Sprintf("failed to load queue: %v", err))
+		}
+		msg.History, msg.HistoryErr = deps.History.List()
+		return msg
 	})
-	return m, historyCmd
+}
+
+// commitInitLoaded fills the lists the boot read returned. The first store
+// error becomes the footer status (the same "failed to load <name>: ..." the
+// old synchronous Init produced); a failing store leaves the others loaded.
+func commitInitLoaded(m Model, msg initLoadedMsg) (Model, tea.Cmd) {
+	m.Bookmarks = msg.Bookmarks
+	m.Subscriptions = msg.Subscriptions
+	m.Playlists = msg.Playlists
+	m.Locals = msg.Locals
+	m.Queue = msg.Queue
+	if len(msg.Errors) > 0 && m.Status == nil {
+		text := msg.Errors[0]
+		m.Status = &text
+		m.StatusKind = StatusError
+	}
+	if msg.Ref == m.HistoryRequestRef {
+		cmd := tea.Cmd(nil)
+		m, cmd = commitHistoryLoaded(m, historyLoadedMsg{Ref: msg.Ref, Items: msg.History, Err: msg.HistoryErr})
+		return m, cmd
+	}
+	return m, nil
 }

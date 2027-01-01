@@ -1405,7 +1405,8 @@ func TestHistoryRecordedMessageFillsInRealID(t *testing.T) {
 	h := openHistoryLoaded(t, m)
 	h.HistorySelected = 0
 	h, _ = h.Update(key("d"))
-	h, _ = h.Update(key("y"))
+	h, rcmd := h.Update(key("y"))
+	h, _ = h.Update(runCmd(t, rcmd))
 	if len(hist.removed) != 1 || hist.removed[0] != 2 {
 		t.Errorf("removed ids = %v, want [2] (the persisted ID, not 0)", hist.removed)
 	}

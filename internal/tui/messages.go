@@ -66,6 +66,42 @@ func (r historyLoadedMsg) withRef(ref string) tea.Msg {
 	return r
 }
 
+// historyRemovedMsg reports a staged history removal: the row is gone and the
+// list was re-read. Removing from a large history re-scans the whole table
+// (10k rows ~25ms), so both calls run in the spawned task, not in Update.
+type historyRemovedMsg struct {
+	Ref    string
+	Items  []store.HistoryItem
+	Err    error
+	Reload bool // Err came from the re-read, not the remove
+}
+
+func (r historyRemovedMsg) withRef(ref string) tea.Msg {
+	r.Ref = ref
+	return r
+}
+
+// initLoadedMsg reports the lists loaded at startup. All six store reads run
+// in one spawned task so startup never blocks on a large table; history is
+// still guarded by HistoryRequestRef so an openHistory that raced the boot
+// read wins.
+type initLoadedMsg struct {
+	Ref           string
+	Bookmarks     []store.Bookmark
+	Subscriptions []store.Subscription
+	Playlists     []store.Playlist
+	Locals        []store.Local
+	Queue         []store.QueueItem
+	History       []store.HistoryItem
+	HistoryErr    error
+	Errors        []string
+}
+
+func (r initLoadedMsg) withRef(ref string) tea.Msg {
+	r.Ref = ref
+	return r
+}
+
 // channelResult reports a channel-tab load: Videos for the Videos/Streams
 // tabs, Playlists for the Playlists tab. Exactly one payload is set on
 // success; Err carries a failure.

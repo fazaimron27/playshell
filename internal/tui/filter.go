@@ -47,16 +47,74 @@ func narrow[T any](rows []T, term string, fields []func(T) string) []T {
 		return rows
 	}
 	needle := strings.ToLower(term)
-	out := make([]T, 0, len(rows))
+	// A small initial capacity: a narrow filter over a large list usually
+	// matches a handful of rows, and preallocating len(rows) would copy every
+	// element into a huge slice on every frame.
+	capHint := len(rows)
+	if capHint > 64 {
+		capHint = 64
+	}
+	out := make([]T, 0, capHint)
 	for _, row := range rows {
 		for _, field := range fields {
-			if strings.Contains(strings.ToLower(field(row)), needle) {
+			if containsFold(field(row), needle) {
 				out = append(out, row)
 				break
 			}
 		}
 	}
 	return out
+}
+
+// containsFold reports whether s contains lowerNeedle (already lowercased)
+// case-insensitively. ASCII text takes a byte-wise scan with no allocation —
+// the filter runs on every frame over the whole list, and strings.ToLower per
+// row per field allocated megabytes on a large list. Anything non-ASCII falls
+// back to strings.ToLower so Unicode folding stays exactly what it was.
+func containsFold(s, lowerNeedle string) bool {
+	if lowerNeedle == "" {
+		return true
+	}
+	if !isASCII(s) {
+		return strings.Contains(strings.ToLower(s), lowerNeedle)
+	}
+	n := len(lowerNeedle)
+	for i := 0; i+n <= len(s); i++ {
+		if foldEqual(s[i:i+n], lowerNeedle) {
+			return true
+		}
+	}
+	return false
+}
+
+// isASCII reports whether every byte of s is ASCII.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// foldEqual compares two equal-length ASCII strings case-insensitively.
+func foldEqual(a, b string) bool {
+	for i := 0; i < len(b); i++ {
+		ca, cb := a[i], b[i]
+		if ca == cb {
+			continue
+		}
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
 }
 
 // The per-view match fields, mirroring playmark's Filter.fields/1 table.

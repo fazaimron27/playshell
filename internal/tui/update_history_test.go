@@ -142,7 +142,8 @@ func TestHistoryRemoveStagedBehindConfirm(t *testing.T) {
 		t.Errorf("ConfirmReturn = %v, want ModeHistory", h2.ConfirmReturn)
 	}
 
-	h3, _ := h2.Update(key("y"))
+	h3, cmd := h2.Update(key("y"))
+	h3, _ = h3.Update(runCmd(t, cmd))
 	if len(hs.removed) != 1 || hs.removed[0] != 2 {
 		t.Errorf("removed ids = %v, want [2]", hs.removed)
 	}
