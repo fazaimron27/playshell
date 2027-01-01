@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os/exec"
 	"testing"
 	"time"
 )
@@ -659,5 +660,39 @@ func TestControlCancelledBeforeRunDoesNotLaunch(t *testing.T) {
 	}
 	if launched {
 		t.Error("player was launched for an already-cancelled play")
+	}
+}
+
+func TestControlExitErrorWording(t *testing.T) {
+	// A non-zero exit is worded like playmark's error_message/2:
+	// "<executable> exited with <status>: <captured output>".
+	c := NewControl(KindMpv)
+	cmd := exec.Command("sh", "-c", "echo boom >&2; exit 3")
+	cmd.Stdout = &c.output
+	cmd.Stderr = &c.output
+	err := cmd.Run()
+	if err == nil {
+		t.Fatal("expected a non-zero exit")
+	}
+	got := c.exitError(err)
+	want := "mpv exited with 3: boom"
+	if got == nil || got.Error() != want {
+		t.Errorf("exitError = %v, want %q", got, want)
+	}
+
+	// Empty output drops the ": detail" suffix.
+	c.output.Reset()
+	cmd = exec.Command("sh", "-c", "exit 2")
+	cmd.Stdout = &c.output
+	cmd.Stderr = &c.output
+	err = cmd.Run()
+	if got := c.exitError(err); got == nil || got.Error() != "mpv exited with 2" {
+		t.Errorf("exitError with empty output = %v, want %q", got, "mpv exited with 2")
+	}
+
+	// A missing binary reports "<executable> executable not found".
+	missing := exec.Command("playshell-definitely-not-a-real-binary").Run()
+	if got := c.exitError(missing); got == nil || got.Error() != "mpv executable not found" {
+		t.Errorf("exitError for missing binary = %v, want %q", got, "mpv executable not found")
 	}
 }

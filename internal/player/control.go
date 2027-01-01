@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -42,6 +44,39 @@ const (
 	defaultMinimumPositionMs  = int64(10_000)
 	defaultCompletionWindowMs = int64(30_000)
 )
+
+// maxErrorOutput caps the player output kept for an exit error message,
+// mirroring playmark's @max_error_output.
+const maxErrorOutput = 8_192
+
+// cappedBuffer collects the tail of the player's stdout/stderr for error
+// messages, capped at maxErrorOutput bytes.
+type cappedBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = append(b.buf, p...)
+	if len(b.buf) > maxErrorOutput {
+		b.buf = b.buf[len(b.buf)-maxErrorOutput:]
+	}
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
+}
+
+func (b *cappedBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = nil
+}
 
 // endpointSeq makes generated mpv socket paths unique across plays in the
 // same nanosecond.
@@ -80,6 +115,9 @@ type Control struct {
 	queryTimeout       time.Duration
 	minimumPositionMs  int64
 	completionWindowMs int64
+
+	// output captures the player's stdout/stderr for exit error messages.
+	output cappedBuffer
 }
 
 // NewControl builds a Control for kind ("mpv" or "vlc") with playmark's
@@ -90,12 +128,9 @@ func NewControl(kind Kind) *Control {
 	if kind == KindVlc {
 		executable = "vlc"
 	}
-	return &Control{
-		kind:       kind,
-		executable: executable,
-		launch: func(ctx context.Context, args []string) error {
-			return exec.CommandContext(ctx, executable, args...).Run()
-		},
+	c := &Control{
+		kind:               kind,
+		executable:         executable,
 		dial:               net.Dial,
 		connectTimeout:     defaultConnectTimeout,
 		connectRetry:       defaultConnectRetry,
@@ -105,6 +140,13 @@ func NewControl(kind Kind) *Control {
 		minimumPositionMs:  defaultMinimumPositionMs,
 		completionWindowMs: defaultCompletionWindowMs,
 	}
+	c.launch = func(ctx context.Context, args []string) error {
+		cmd := exec.CommandContext(ctx, executable, args...)
+		cmd.Stdout = &c.output
+		cmd.Stderr = &c.output
+		return cmd.Run()
+	}
+	return c
 }
 
 // Run launches the player with the args argsFun builds for a generated
@@ -139,6 +181,7 @@ func (c *Control) Run(ctx context.Context, argsFun func(endpoint string) []strin
 	// delivered, and the play would surface as a failure ("signal: killed")
 	// with no final checkpoint. The pre-launch ctx.Err() check above is still
 	// what keeps an already-cancelled play from flashing a player open.
+	c.output.Reset()
 	proc := c.launchProc(context.WithoutCancel(ctx), argsFun(endpoint))
 
 	conn := c.connect(endpoint, proc, progress)
@@ -284,7 +327,6 @@ func (c *Control) monitor(ctx context.Context, conn net.Conn, proc *playProc, st
 	// Nil channels block forever in a select, which is how a stopped poll is
 	// removed from the loop without a flag.
 	var (
-		vlcPoll *time.Ticker
 		pollCh  <-chan time.Time
 		queryCh <-chan time.Time
 	)
@@ -292,9 +334,6 @@ func (c *Control) monitor(ctx context.Context, conn net.Conn, proc *playProc, st
 		c.sendVlc(conn, "get_time\n")
 		st.pending = "time"
 		queryCh = time.After(c.queryTimeout)
-		vlcPoll = time.NewTicker(c.pollInterval)
-		defer vlcPoll.Stop()
-		pollCh = vlcPoll.C
 	}
 
 	stopRequested := false
@@ -329,16 +368,17 @@ func (c *Control) monitor(ctx context.Context, conn net.Conn, proc *playProc, st
 				c.handleMpvLine(line, st, progress)
 			} else {
 				c.handleVlcLine(line, st, progress)
-				// Re-arm the query deadline for the step the reply advanced
-				// to; a reply that resolved the cycle clears it.
-				if st.pending != "" {
-					queryCh = time.After(c.queryTimeout)
-				} else {
+				if st.pending == "" {
+					// The state reply closed the cycle: the next poll is
+					// scheduled pollInterval from now (playmark's
+					// schedule_poll(@poll_interval_ms)).
 					queryCh = nil
+					pollCh = time.After(c.pollInterval)
 				}
 			}
 
 		case <-pollCh:
+			pollCh = nil
 			if st.socket != nil {
 				c.sendVlc(st.socket, "get_time\n")
 				st.pending = "time"
@@ -346,10 +386,12 @@ func (c *Control) monitor(ctx context.Context, conn net.Conn, proc *playProc, st
 			}
 
 		case <-queryCh:
-			// A query went unanswered within the timeout: reset the cycle;
-			// the next poll starts it over.
+			// A query went unanswered within the timeout: reset the cycle and
+			// retry the poll after the query timeout (playmark's
+			// schedule_poll(@query_timeout_ms)).
 			st.pending = ""
 			queryCh = nil
+			pollCh = time.After(c.queryTimeout)
 		}
 	}
 }
@@ -510,7 +552,7 @@ func (c *Control) finish(st *controlState, launchErr error, progress ProgressFun
 	}
 	if launchErr != nil {
 		c.maybeCheckpoint(st, true, progress)
-		return Result{Reason: ReasonUnknown}, fmt.Errorf("%s exited: %w", c.executable, launchErr)
+		return Result{Reason: ReasonUnknown}, c.exitError(launchErr)
 	}
 
 	completed := (st.kind == KindMpv && st.endReason == "eof") ||
@@ -526,6 +568,26 @@ func (c *Control) finish(st *controlState, launchErr error, progress ProgressFun
 		return Result{Reason: ReasonStopped}, nil
 	}
 	return Result{Reason: ReasonUnknown}, nil
+}
+
+// exitError words a player's launch/exit failure like playmark's
+// error_message/2: "<executable> exited with <status>: <output>" (the output
+// suffix omitted when empty), or "<executable> executable not found" when the
+// binary is missing from PATH.
+func (c *Control) exitError(err error) error {
+	if errors.Is(err, exec.ErrNotFound) {
+		return fmt.Errorf("%s executable not found", c.executable)
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		detail := strings.TrimSpace(c.output.String())
+		suffix := ""
+		if detail != "" {
+			suffix = ": " + detail
+		}
+		return fmt.Errorf("%s exited with %d%s", c.executable, exitErr.ExitCode(), suffix)
+	}
+	return err
 }
 
 // mpvQuitCommand is the exact JSON IPC byte sequence mpv's quit takes.

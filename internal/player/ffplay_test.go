@@ -3,6 +3,7 @@ package player
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -247,5 +248,24 @@ func TestFfplayPlayAlreadyCancelledDoesNotLaunch(t *testing.T) {
 	}
 	if res.Reason != ReasonStopped {
 		t.Errorf("Reason = %q, want %q", res.Reason, ReasonStopped)
+	}
+}
+
+func TestFfplayExitErrorWording(t *testing.T) {
+	f := NewFfplay(config.Settings{})
+	cmd := exec.Command("sh", "-c", "echo oops >&2; exit 4")
+	cmd.Stdout = &f.output
+	cmd.Stderr = &f.output
+	err := cmd.Run()
+	if err == nil {
+		t.Fatal("expected a non-zero exit")
+	}
+	want := "ffplay exited with 4: oops"
+	if got := f.exitError(err); got == nil || got.Error() != want {
+		t.Errorf("exitError = %v, want %q", got, want)
+	}
+	missing := exec.Command("playshell-definitely-not-a-real-binary").Run()
+	if got := f.exitError(missing); got == nil || got.Error() != "ffplay executable not found" {
+		t.Errorf("exitError for missing binary = %v, want %q", got, "ffplay executable not found")
 	}
 }

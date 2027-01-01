@@ -2,10 +2,12 @@ package player
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/fazaimron27/playshell/internal/config"
 )
@@ -38,6 +40,33 @@ type Ffplay struct {
 	resolve func(ctx context.Context, url string, opts Opts) ([]string, error)
 	// launcher runs the player with the built args, blocking until exit.
 	launcher func(ctx context.Context, args []string) error
+	// output captures ffplay's combined stdout/stderr for exit error messages.
+	output ffplayOutput
+}
+
+// ffplayOutput is a mutex-guarded buffer for the player's combined output.
+type ffplayOutput struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (b *ffplayOutput) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = append(b.buf, p...)
+	return len(p), nil
+}
+
+func (b *ffplayOutput) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
+}
+
+func (b *ffplayOutput) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = nil
 }
 
 var _ Player = (*Ffplay)(nil)
@@ -49,14 +78,32 @@ func NewFfplay(s config.Settings) *Ffplay {
 	if timeout <= 0 {
 		timeout = 30
 	}
-	return &Ffplay{
+	f := &Ffplay{
 		resolve: func(ctx context.Context, url string, opts Opts) ([]string, error) {
 			return resolveFfplayStream(ctx, url, opts, timeout)
 		},
-		launcher: func(ctx context.Context, args []string) error {
-			return exec.CommandContext(ctx, "ffplay", args...).Run()
-		},
 	}
+	f.launcher = func(ctx context.Context, args []string) error {
+		cmd := exec.CommandContext(ctx, "ffplay", args...)
+		cmd.Stdout = &f.output
+		cmd.Stderr = &f.output
+		return cmd.Run()
+	}
+	return f
+}
+
+// exitError words an ffplay launch/exit failure like playmark's Playback.run/2:
+// "<executable> exited with <code>: <output>", or "ffplay executable not found"
+// when the binary is missing from PATH.
+func (f *Ffplay) exitError(err error) error {
+	if errors.Is(err, exec.ErrNotFound) {
+		return fmt.Errorf("ffplay executable not found")
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return fmt.Errorf("ffplay exited with %d: %s", exitErr.ExitCode(), strings.TrimSpace(f.output.String()))
+	}
+	return err
 }
 
 // Executable names the external executable: "ffplay".
@@ -89,8 +136,9 @@ func (f *Ffplay) Play(ctx context.Context, url string, opts Opts) (Result, error
 	// play's ctx: ffplay has no control socket, so cancelling the play cannot
 	// ask it to quit, and letting exec.CommandContext SIGKILL it would surface
 	// a cancelled play as "signal: killed" instead of stopping cleanly.
+	f.output.Reset()
 	if err := f.launcher(context.WithoutCancel(ctx), ffplayPlayArgs(urls[0], opts)); err != nil {
-		return Result{Reason: ReasonUnknown}, err
+		return Result{Reason: ReasonUnknown}, f.exitError(err)
 	}
 	// End-reason classification (completed vs stopped) belongs to the control
 	// socket task; a bare exit carries no reason yet.
@@ -105,8 +153,9 @@ func (f *Ffplay) PlayLocal(ctx context.Context, path string, opts Opts) (Result,
 		return Result{Reason: ReasonStopped}, nil
 	}
 	opts.Progress(Event{Kind: EventStage, Stage: StagePlaying})
+	f.output.Reset()
 	if err := f.launcher(context.WithoutCancel(ctx), ffplayPlayArgs(path, opts)); err != nil {
-		return Result{Reason: ReasonUnknown}, err
+		return Result{Reason: ReasonUnknown}, f.exitError(err)
 	}
 	return Result{Reason: ReasonUnknown}, nil
 }
