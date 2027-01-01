@@ -84,19 +84,23 @@ func (o *OEmbed) Fetch(ctx context.Context, rawURL string) (title, author string
 		return "", "", fmt.Errorf("oEmbed request failed with status %d (is the video public?)", resp.StatusCode)
 	}
 
+	// Pointer fields so an absent key falls back (playmark's Map.get defaults)
+	// while a present-but-empty value is kept as-is.
 	var body struct {
-		Title      string `json:"title"`
-		AuthorName string `json:"author_name"`
+		Title      *string `json:"title"`
+		AuthorName *string `json:"author_name"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		return "", "", fmt.Errorf("oEmbed response decode error: %w", err)
 	}
 
-	if body.Title == "" {
-		body.Title = rawURL
+	title = rawURL
+	if body.Title != nil {
+		title = *body.Title
 	}
-	if body.AuthorName == "" {
-		body.AuthorName = "Unknown"
+	author = "Unknown"
+	if body.AuthorName != nil {
+		author = *body.AuthorName
 	}
-	return body.Title, body.AuthorName, nil
+	return title, author, nil
 }

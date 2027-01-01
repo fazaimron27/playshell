@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -120,8 +121,8 @@ func parseExploreLines(output string) []Video {
 		}
 
 		videoURL := strings.TrimSpace(fields[6])
-		if videoURL == "" {
-			videoURL = "https://www.youtube.com/watch?v=" + id
+		if !playableURL(videoURL, id) {
+			continue
 		}
 
 		videos = append(videos, Video{
@@ -134,4 +135,25 @@ func parseExploreLines(output string) []Video {
 		})
 	}
 	return videos
+}
+
+// playableURL reports whether raw is a directly playable YouTube video URL for
+// id: a youtube.com/watch?v=<id> link, a /shorts/<id> page, or a youtu.be/<id>
+// short link (playmark's playable_url?/2). A homepage card pointing anywhere
+// else — a channel, a playlist, another video, another host — is dropped.
+func playableURL(raw, id string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "youtube.com", "www.youtube.com", "m.youtube.com":
+		if u.Path == "/watch" {
+			return u.Query().Get("v") == id
+		}
+		return u.Path == "/shorts/"+id || strings.HasPrefix(u.Path, "/shorts/"+id+"/")
+	case "youtu.be":
+		return u.Path == "/"+id
+	}
+	return false
 }

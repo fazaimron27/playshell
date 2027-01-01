@@ -175,3 +175,22 @@ func TestNewOEmbedHonorsUserSettings(t *testing.T) {
 		t.Errorf("timeout = %v, want the configured %v", oembed.timeout, want)
 	}
 }
+
+func TestOEmbedFetchKeepsPresentEmptyFields(t *testing.T) {
+	// playmark's Map.get defaults only when the key is absent; a present empty
+	// value is kept as-is.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"title":"","author_name":""}`))
+	}))
+	defer srv.Close()
+
+	store := &OEmbed{client: srv.Client(), endpoint: srv.URL, timeout: 5 * time.Second}
+	title, author, err := store.Fetch(context.Background(), testVideoURL)
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if title != "" || author != "" {
+		t.Errorf("Fetch = (%q, %q), want present empty values kept", title, author)
+	}
+}

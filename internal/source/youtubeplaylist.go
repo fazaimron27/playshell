@@ -114,25 +114,34 @@ func (p *YtDlpYouTubePlaylistStore) Metadata(ctx context.Context, playlistURL st
 // title and channel, rejecting a missing/blank/NA title with playmark's
 // wording.
 func parsePlaylistMetadata(output string) (PlaylistMetadata, error) {
+	// Pointer fields so an absent key is distinguishable from an empty value:
+	// playmark's `data["channel"] || data["uploader"]` falls back only when
+	// the channel key is missing (an empty channel string is truthy there).
 	var data struct {
-		Title    string `json:"title"`
-		Channel  string `json:"channel"`
-		Uploader string `json:"uploader"`
+		Title    *string `json:"title"`
+		Channel  *string `json:"channel"`
+		Uploader *string `json:"uploader"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &data); err != nil {
 		return PlaylistMetadata{}, errors.New("could not read playlist metadata")
 	}
-	if data.Title == "" || data.Title == "NA" {
+	title := ""
+	if data.Title != nil {
+		title = *data.Title
+	}
+	if title == "" || title == "NA" {
 		return PlaylistMetadata{}, errors.New("could not read playlist metadata")
 	}
-	channel := data.Channel
-	if channel == "" {
-		channel = data.Uploader
+	var channel string
+	if data.Channel != nil {
+		channel = *data.Channel
+	} else if data.Uploader != nil {
+		channel = *data.Uploader
 	}
 	if channel == "NA" {
 		channel = ""
 	}
-	return PlaylistMetadata{Title: data.Title, Channel: channel}, nil
+	return PlaylistMetadata{Title: title, Channel: channel}, nil
 }
 
 // parsePlaylistVideoLines parses the playlist listing into video rows, keeping

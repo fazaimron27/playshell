@@ -184,3 +184,15 @@ func TestYouTubePlaylistMetadataPropagatesRunnerError(t *testing.T) {
 		t.Errorf("Metadata err = %v, want %v", err, wantErr)
 	}
 }
+
+func TestYouTubePlaylistMetadataEmptyChannelDoesNotFallBack(t *testing.T) {
+	// playmark's `data["channel"] || data["uploader"]` falls back only when the
+	// channel key is absent; an empty channel string stays empty.
+	meta, err := parsePlaylistMetadata(`{"title":"Mix","channel":"","uploader":"Uploader Name"}`)
+	if err != nil {
+		t.Fatalf("parsePlaylistMetadata: %v", err)
+	}
+	if meta.Channel != "" {
+		t.Errorf("Channel = %q, want empty for a present-but-empty channel key", meta.Channel)
+	}
+}

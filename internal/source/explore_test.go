@@ -186,3 +186,24 @@ func TestExploreKeepsFlatTitleWhenLookupFails(t *testing.T) {
 		t.Errorf("videos = %+v, want flat title and nil author", videos)
 	}
 }
+
+func TestExploreDropsNonPlayableURLs(t *testing.T) {
+	// A homepage card must point at that video: a channel link, a different
+	// video's watch URL, or a blank URL is dropped (playmark's playable_url?).
+	output := strings.Join([]string{
+		"Youtube" + fieldSep + "abc123def60" + fieldSep + "Channel link" + fieldSep + "not_live" + fieldSep + "NA" + fieldSep + "NA" + fieldSep + "https://www.youtube.com/channel/UCabc",
+		"Youtube" + fieldSep + "abc123def61" + fieldSep + "Wrong video" + fieldSep + "not_live" + fieldSep + "NA" + fieldSep + "NA" + fieldSep + "https://www.youtube.com/watch?v=zzz999zzz99",
+		"Youtube" + fieldSep + "abc123def62" + fieldSep + "No URL" + fieldSep + "not_live" + fieldSep + "NA" + fieldSep + "NA" + fieldSep + "",
+		"Youtube" + fieldSep + "abc123def63" + fieldSep + "Short link" + fieldSep + "not_live" + fieldSep + "NA" + fieldSep + "NA" + fieldSep + "https://youtu.be/abc123def63",
+		"Youtube" + fieldSep + "abc123def64" + fieldSep + "Shorts link" + fieldSep + "not_live" + fieldSep + "NA" + fieldSep + "NA" + fieldSep + "https://www.youtube.com/shorts/abc123def64",
+	}, "\n")
+	store := NewExploreStore(&fakeRunner{output: output}, failingMetadata{}, nil, config.DefaultSettings())
+
+	videos, err := store.Explore(context.Background())
+	if err != nil {
+		t.Fatalf("Explore: %v", err)
+	}
+	if len(videos) != 2 || videos[0].ID != "abc123def63" || videos[1].ID != "abc123def64" {
+		t.Fatalf("Explore videos = %+v, want only the youtu.be and /shorts/ rows", videos)
+	}
+}
