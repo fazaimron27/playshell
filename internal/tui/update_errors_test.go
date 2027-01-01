@@ -7,6 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/fazaimron27/playshell/internal/source"
 	"github.com/fazaimron27/playshell/internal/store"
 )
 
@@ -159,5 +160,41 @@ func TestChannelPlaylistsErrorWithNoReturnFallsBackToList(t *testing.T) {
 	}
 	if m.ChannelRequestRef != "" || m.ChannelPlaylistsRequestRef != "" {
 		t.Errorf("refs = %q/%q, want both cleared", m.ChannelRequestRef, m.ChannelPlaylistsRequestRef)
+	}
+}
+
+func TestChannelPlaylistLoadErrorRestoresContainerContext(t *testing.T) {
+	yt := &recordingYouTubePlaylist{listErr: errors.New("container gone")}
+	deps := smokeDeps()
+	deps.YouTubePlaylist = yt
+	m := browseModel(t, deps)
+	chName := "Go Channel"
+	chURL := "https://youtube.com/c/go"
+	m.Mode = ModeChannelPlaylists
+	m.ChannelPlaylists = []source.PlaylistContainer{{ID: "PL1", Title: "Mix", URL: "https://youtube.com/playlist?list=PL1"}}
+	m.ChannelPlaylistChannelName = &chName
+	m.ChannelPlaylistChannelURL = &chURL
+	m.ChannelPlaylistsReturn = ModeVideos
+
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.Mode != ModeLoading {
+		t.Fatalf("Mode = %v, want ModeLoading", m.Mode)
+	}
+	msg := runCmd(t, cmd).(playlistResult)
+	m, _ = m.Update(msg)
+	if m.Mode != ModeChannelPlaylists {
+		t.Errorf("Mode = %v, want ModeChannelPlaylists restored", m.Mode)
+	}
+	if m.ChannelName == nil || *m.ChannelName != "Go Channel" {
+		t.Errorf("ChannelName = %v, want Go Channel restored", m.ChannelName)
+	}
+	if m.ChannelURL == nil || *m.ChannelURL != "https://youtube.com/c/go" {
+		t.Errorf("ChannelURL = %v, want channel URL restored", m.ChannelURL)
+	}
+	if m.PlaylistRequestRef != "" {
+		t.Errorf("PlaylistRequestRef = %q, want cleared", m.PlaylistRequestRef)
+	}
+	if m.Status == nil || !strings.Contains(*m.Status, "Could not load playlist:") {
+		t.Errorf("Status = %v, want Could not load playlist:", m.Status)
 	}
 }

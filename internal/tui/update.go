@@ -343,7 +343,14 @@ func (m Model) commitPlaylistResult(msg playlistResult) (Model, tea.Cmd) {
 	}
 	if msg.Err != nil {
 		m.PlaylistRequestRef = ""
-		if m.PlaylistReturn != "" && m.PlaylistReturn != ModeVideos {
+		if m.PlaylistReturn == ModeChannelPlaylists {
+			// The container level's channel context was overwritten by the
+			// playlist's own title when its videos load started; restore it
+			// before returning there, mirroring playmark's tui.ex error clause.
+			m.ChannelName = m.ChannelPlaylistChannelName
+			m.ChannelURL = m.ChannelPlaylistChannelURL
+			m.Mode = ModeChannelPlaylists
+		} else if m.PlaylistReturn != "" && m.PlaylistReturn != ModeVideos {
 			m.Mode = m.PlaylistReturn
 		} else {
 			m.Mode = ModeList
