@@ -464,9 +464,19 @@ func (m Model) commitLocalResult(msg localResult) (Model, tea.Cmd) {
 		// filter; an ordinary open starts fresh.
 		m.PendingRefresh = nil
 		m.Filter = pending.Filter
-		m.Selected = clampIndex(pending.Cursor, len(narrow(msg.Entries, m.Filter, []func(source.LocalEntry) string{
+		visible := narrow(msg.Entries, m.Filter, []func(source.LocalEntry) string{
 			func(e source.LocalEntry) string { return e.Name },
-		})))
+		})
+		selected := clampIndex(pending.Cursor, len(visible))
+		if pending.SelectedID != "" {
+			for i, e := range visible {
+				if e.Path == pending.SelectedID {
+					selected = i
+					break
+				}
+			}
+		}
+		m.Selected = selected
 		if pending.Delete {
 			deletedName = pending.DeleteName
 		} else if pending.Refresh {

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -496,9 +497,14 @@ func deleteLocalEntry(m Model) (Model, tea.Cmd) {
 	// localResult handler, and Delete tells it to report "Deleted <name>. ..."
 	// and to keep the cached listing on a failure rather than the directory
 	// error wording. The cursor is carried over and clamped by the commit.
+	selectedID := ""
+	if row, ok := selectedRow(m); ok {
+		selectedID = row.URL
+	}
 	m.PendingRefresh = &localRefresh{
 		Cursor:     m.Selected,
 		Filter:     m.Filter,
+		SelectedID: selectedID,
 		Delete:     true,
 		DeleteName: name,
 	}
@@ -782,15 +788,27 @@ func refreshLocalEntries(m Model) (Model, tea.Cmd) {
 	if m.LocalPath != nil {
 		dir = *m.LocalPath
 	}
+	// The status names the folder being read: the registered root at the
+	// top level, or the subfolder's own basename below it (playmark's
+	// pending.name = state.channel_name).
 	name := dir
-	if m.LocalRootName != nil {
-		name = *m.LocalRootName
+	if m.LocalRoot != nil && m.LocalPath != nil && *m.LocalPath == *m.LocalRoot {
+		if m.LocalRootName != nil {
+			name = *m.LocalRootName
+		}
+	} else if m.LocalPath != nil {
+		name = filepath.Base(*m.LocalPath)
 	}
-	// The frame's filter and cursor ride on the pending request: the re-read
-	// commit restores them (the ordinary localResult path has no per-request
-	// slot, so the pending state lives in the model). Refresh marks it so the
-	// commit status carries playmark's "Refreshed: " prefix.
-	m.PendingRefresh = &localRefresh{Cursor: m.Selected, Filter: m.Filter, Refresh: true}
+	selectedID := ""
+	if row, ok := selectedRow(m); ok {
+		selectedID = row.URL
+	}
+	// The frame's filter, cursor, and selected entry ride on the pending
+	// request: the re-read commit restores them (the ordinary localResult path
+	// has no per-request slot, so the pending state lives in the model).
+	// Refresh marks it so the commit status carries playmark's "Refreshed: "
+	// prefix.
+	m.PendingRefresh = &localRefresh{Cursor: m.Selected, Filter: m.Filter, SelectedID: selectedID, Refresh: true}
 
 	ref := newRef()
 	m.LocalRequestRef = ref
@@ -814,8 +832,12 @@ func refreshLocalEntries(m Model) (Model, tea.Cmd) {
 // restores after its commit, and the delete marker when the re-read follows a
 // local-file delete (playmark's local_pending fields).
 type localRefresh struct {
-	Cursor     int
-	Filter     string
+	Cursor int
+	Filter string
+	// SelectedID is the path of the entry that was selected when the re-read
+	// started; the commit restores the cursor onto that entry when it is still
+	// present, falling back to Cursor clamped (playmark's selected_id).
+	SelectedID string
 	Delete     bool
 	DeleteName string
 	Refresh    bool
@@ -881,7 +903,7 @@ func handleInputKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 			if m.View == ViewLocals {
 				hint = "Enter a directory path first"
 			}
-			return setStatus(m, hint)
+			return setErrorStatus(m, hint)
 		}
 		return startAdd(m, value)
 	case tea.KeyBackspace:
