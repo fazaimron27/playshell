@@ -107,6 +107,19 @@ func overlayOpenerMode(mode Mode) bool {
 	return false
 }
 
+// queueHistoryOpenerMode reports whether Q (Queue) and H (History) may open
+// from this mode: the browse modes, including Search results and Explore.
+// Mirrors playmark's positive allow-list in tui.ex
+// ([:list, :videos, :channel_playlists, :search_results, :explore]) so Q/H
+// never steal keys from a text field or open from a loading/fetch state.
+func queueHistoryOpenerMode(mode Mode) bool {
+	switch mode {
+	case ModeList, ModeVideos, ModeChannelPlaylists, ModeSearchResults, ModeExplore:
+		return true
+	}
+	return false
+}
+
 // stopModes is the allow-list of modes whose own handler treats `q` as quit:
 // the one set in which `q` (stop and leave) and `X` (stop and stay) may be
 // intercepted ahead of the per-mode handlers. It is exactly the browse modes,
@@ -123,9 +136,9 @@ func stopMode(mode Mode) bool {
 }
 
 // handleKey dispatches a key press to the mode's browse handler. The
-// S/E overlay openers and the q/X playback stops are intercepted here ahead
-// of the per-mode handlers so every browse mode reaches them without each
-// handler re-wiring the keys.
+// S/E/Q/H overlay openers (each over its own positive allow-list) and the q/X
+// playback stops are intercepted here ahead of the per-mode handlers so every
+// browse mode reaches them without each handler re-wiring the keys.
 func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	// q and X with a player running: q stops the player, waits bounded for the
 	// checkpoint, and quits; X stops the player and stays. Both intercepted
@@ -171,11 +184,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 				return openExplore(m)
 			}
 		case "Q":
-			if m.Mode != ModeQueueManage {
+			if queueHistoryOpenerMode(m.Mode) {
 				return openQueue(m)
 			}
 		case "H":
-			if m.Mode != ModeHistory {
+			if queueHistoryOpenerMode(m.Mode) {
 				return openHistory(m)
 			}
 		}
