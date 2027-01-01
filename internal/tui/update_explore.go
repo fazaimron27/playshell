@@ -88,9 +88,6 @@ func handleExploreResultsKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 			return moveExploreJump(m, jumpTop), nil
 		case "G":
 			return moveExploreJump(m, jumpBottom), nil
-		case "E":
-			// Re-fetch from inside the overlay.
-			return openExplore(m)
 		case "b":
 			return bookmarkExploreSelected(m)
 		case "e":

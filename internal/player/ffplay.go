@@ -74,6 +74,7 @@ func (f *Ffplay) Play(ctx context.Context, url string, opts Opts) (Result, error
 	if len(urls) == 0 {
 		return Result{Reason: ReasonUnknown}, fmt.Errorf("stream resolution failed: yt-dlp returned no stream URL")
 	}
+	opts.Progress(Event{Kind: EventStream, Shape: "muxed"})
 
 	if ctx.Err() != nil {
 		// The play was cancelled before the player launched: return without
@@ -157,25 +158,8 @@ func ffplayMuxedFormat(opts Opts) string {
 // skips captions entirely (no clean --sub-file sidecar).
 func ffplayPlayArgs(target string, opts Opts) []string {
 	args := []string{"-fs", "-autoexit"}
-	args = append(args, ffplayResumeArgs(opts)...)
 	args = append(args, ffplayTitleArgs(opts)...)
 	return append(args, target)
-}
-
-// ffplayResumeArgs maps a positive resume offset to ffplay's -ss in seconds.
-// Same rounding rule as mpv's resumeArgs (whole seconds print plain,
-// otherwise three decimals). playmark's ffplay backend wires no resume offset;
-// ffplay supports -ss natively and both sibling Go backends resume, so the
-// port keeps resume here.
-func ffplayResumeArgs(opts Opts) []string {
-	if opts.StartPositionMs == nil || *opts.StartPositionMs <= 0 {
-		return nil
-	}
-	ms := *opts.StartPositionMs
-	if ms%1000 == 0 {
-		return []string{"-ss", strconv.FormatInt(ms/1000, 10)}
-	}
-	return []string{"-ss", fmt.Sprintf("%.3f", float64(ms)/1000)}
 }
 
 // ffplayTitleArgs forces the OS window title. A pre-resolved stream carries no

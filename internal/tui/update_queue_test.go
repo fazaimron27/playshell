@@ -54,7 +54,7 @@ func TestEscRestoresQueueReturnMode(t *testing.T) {
 	}
 }
 
-func TestQRestoresQueueReturnMode(t *testing.T) {
+func TestQueueQQuits(t *testing.T) {
 	m := browseModel(t, Deps{Queue: &fakeQueueStore{}, Player: &recordingPlayer{}})
 	m.Mode = ModeExplore
 	q, _ := m.Update(key("Q"))
@@ -62,13 +62,18 @@ func TestQRestoresQueueReturnMode(t *testing.T) {
 		t.Fatalf("Q did not open the queue modal: Mode = %v", q.Mode)
 	}
 
-	q2, _ := q.Update(key("q"))
-	if q2.Mode != ModeExplore {
-		t.Errorf("Mode after q = %v, want ModeExplore (modal restores saved mode, not a bare quit)", q2.Mode)
+	_, cmd := q.Update(key("q"))
+	if cmd == nil {
+		t.Fatal("q in queue modal returned nil cmd, want tea.Quit")
+	}
+	if msg := cmd(); msg != tea.Quit() {
+		t.Errorf("q in queue modal produced %v, want tea.Quit", msg)
 	}
 }
 
-func TestQueueEnqueueTailAndNext(t *testing.T) {
+func TestQueueModalHasNoEnqueueKeys(t *testing.T) {
+	// playmark's queue modal has no e/n bindings; those belong to the browse
+	// lists and history.
 	qs := &fakeQueueStore{items: []store.QueueItem{
 		{ID: 1, Title: "A", URL: "https://youtu.be/a"},
 	}}
@@ -76,20 +81,15 @@ func TestQueueEnqueueTailAndNext(t *testing.T) {
 	q, _ := m.Update(key("Q"))
 
 	q2, _ := q.Update(key("e"))
-	if len(qs.enqueued) != 1 || qs.enqueued[0].Title != "A" {
-		t.Errorf("e enqueued %v, want one item titled A", qs.enqueued)
+	if len(qs.enqueued) != 0 {
+		t.Errorf("e in queue modal enqueued %v, want nothing", qs.enqueued)
 	}
-
 	q3, _ := q2.Update(key("n"))
-	if len(qs.enqueued) != 2 {
-		t.Fatalf("n enqueued %d items, want 2", len(qs.enqueued))
+	if len(qs.enqueued) != 0 {
+		t.Errorf("n in queue modal enqueued %v, want nothing", qs.enqueued)
 	}
-	if qs.enqueued[1].Title != "A" {
-		t.Errorf("n enqueued title %q, want A", qs.enqueued[1].Title)
-	}
-	// The modal stays open: enqueueing from the modal is an in-place action.
 	if q3.Mode != ModeQueueManage {
-		t.Errorf("Mode after n = %v, want ModeQueueManage", q3.Mode)
+		t.Errorf("Mode = %v, want ModeQueueManage", q3.Mode)
 	}
 }
 

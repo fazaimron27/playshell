@@ -46,14 +46,7 @@ func handleQueueKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyRunes:
 		switch string(msg.Runes) {
 		case "q":
-			// q closes the modal like Esc, restoring the saved browse mode —
-			// not a bare quit: the modal opens over any browse mode and a
-			// player may be running, so quitting here would strand it with no
-			// checkpoint write.
-			m.Mode = modeOrList(m.QueueReturn)
-			m.Status = nil
-			m.StatusKind = ""
-			return m, nil
+			return m, tea.Quit
 		case "j":
 			return moveQueueBy(m, 1), nil
 		case "k":
@@ -70,10 +63,6 @@ func handleQueueKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 			return confirmRemoveQueued(m)
 		case "c":
 			return confirmClearQueue(m)
-		case "e":
-			return enqueueQueueSelected(m, false)
-		case "n":
-			return enqueueQueueSelected(m, true)
 		}
 	case tea.KeyDown:
 		return moveQueueBy(m, 1), nil
@@ -235,25 +224,6 @@ func clearQueue(m Model) (Model, tea.Cmd) {
 	m.Confirm = nil
 	m.Mode = m.ConfirmReturn
 	return setStatus(m, "Queue cleared")
-}
-
-// --- enqueueing -------------------------------------------------------------------------
-
-// enqueueQueueSelected enqueues the selected queue item — tail (next false) or
-// play-next (next true) — through the shared enqueue funnel. The queue allows
-// duplicates, so re-enqueuing the same row is a valid repeat.
-func enqueueQueueSelected(m Model, next bool) (Model, tea.Cmd) {
-	item, ok := selectedQueueItem(m)
-	if !ok {
-		return m, nil
-	}
-	play := playItem{
-		Title:  item.Title,
-		URL:    item.URL,
-		Author: item.Author,
-		Local:  item.Local,
-	}
-	return enqueueVideoRow(m, play, next)
 }
 
 // --- starting playback from the head ------------------------------------------------------

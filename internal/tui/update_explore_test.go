@@ -98,10 +98,11 @@ func TestExploreStaleResultDropped(t *testing.T) {
 	first := runCmd(t, cmd).(exploreResult)
 	m, _ = m.Update(first)
 
-	// Reopen: E from the explore page itself re-fetches (a fresh ref).
+	// Reopen from the browse mode: a fresh E starts a new fetch (a fresh ref).
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m, cmd2 := m.Update(key("E"))
 	if cmd2 == nil {
-		t.Fatal("E from explore should re-fetch")
+		t.Fatal("E should re-fetch")
 	}
 	second := runCmd(t, cmd2).(exploreResult)
 	if first.Ref == second.Ref {

@@ -6,6 +6,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/fazaimron27/playshell/internal/config"
 	"github.com/fazaimron27/playshell/internal/player"
 	"github.com/fazaimron27/playshell/internal/source"
 	"github.com/fazaimron27/playshell/internal/store"
@@ -99,15 +100,38 @@ type Playing struct {
 	StartPositionMs *int64
 	ReturnMode      Mode
 	Control         ControlState
-	// Stage is the last playback stage the backend reported (empty before
-	// any). StagePlaying is the one that, with a settled control, unlocks
-	// the preparation mode.
-	Stage      string
-	Paused     bool
+	// Stage is the last playback stage the backend reported ("starting"
+	// before any). StagePlaying is the one that, with a settled control,
+	// unlocks the preparation mode.
+	Stage    string
+	Player   string
+	Steps    []string
+	Stream   *StreamPlan
+	Captions *CaptionsPlan
+	Paused   bool
+	// Presence is unused (Discord presence is excluded from playshell) and
+	// kept only so the Playing shape mirrors playmark's map.
 	Presence   PresenceState
 	Chapters   *int
 	PositionMs *int64
 	DurationMs *int64
+}
+
+// StreamPlan is the stream step's detail in the Now Playing panel: the
+// configured quality cap, with Result left empty until the backend reports
+// the resolved shape ("split" or "muxed").
+type StreamPlan struct {
+	MaxHeight int
+	Result    string
+}
+
+// CaptionsPlan is the caption step's detail: the configured preference chain,
+// with Result left empty until the caption probe resolves what actually
+// matched ("manual:<key>", "translated:<key>", "auto:<key>", or "none").
+type CaptionsPlan struct {
+	Default  string
+	Fallback string
+	Result   string
 }
 
 // Confirm is a pending destructive action awaiting y/n confirmation.
@@ -143,6 +167,10 @@ type Deps struct {
 	LocalFiles      LocalFilesSource
 	Metadata        MetadataSource
 	Player          player.Player
+	// Settings is the loaded user configuration, used by the playback
+	// funnel to seed the Now Playing panel's step plan (quality cap, caption
+	// preferences). The zero value is treated as DefaultSettings.
+	Settings config.Settings
 }
 
 // The store seams: each context the TUI reads at boot and writes through the

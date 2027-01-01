@@ -41,16 +41,19 @@ func TestHistoryEscRestoresSavedMode(t *testing.T) {
 	}
 }
 
-func TestHistoryQRestoresSavedMode(t *testing.T) {
+func TestHistoryQQuits(t *testing.T) {
 	m := historyModel(t, []store.HistoryItem{
 		{ID: 1, Title: "A", URL: "https://youtu.be/a", PlayedAt: time.Now()},
 	})
 	m.Mode = ModeExplore
 	h, _ := openHistory(m)
 
-	h2, _ := h.Update(key("q"))
-	if h2.Mode != ModeExplore {
-		t.Errorf("Mode after q = %v, want ModeExplore (modal restores saved mode, not a bare quit)", h2.Mode)
+	_, cmd := h.Update(key("q"))
+	if cmd == nil {
+		t.Fatal("q in history modal returned nil cmd, want tea.Quit")
+	}
+	if msg := cmd(); msg != tea.Quit() {
+		t.Errorf("q in history modal produced %v, want tea.Quit", msg)
 	}
 }
 

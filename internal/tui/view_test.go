@@ -419,7 +419,7 @@ func TestViewChannelPlaylistsRendersNarrowedRows(t *testing.T) {
 
 func TestViewChannelPlaylistsLoadingShowsHint(t *testing.T) {
 	m := Model{Mode: ModeChannelPlaylistsLoading, ChannelPlaylistChannelName: strPtr("Go Channel")}
-	assertContains(t, View(m), []string{"Loading playlists from Go Channel..."})
+	assertContains(t, View(m), []string{"Loading playlists from Go Channel…"})
 }
 
 func TestViewEmptyListShowsHint(t *testing.T) {
@@ -491,7 +491,7 @@ func TestViewPlayingModeShowsPanelNotStrip(t *testing.T) {
 		},
 	}
 	out := View(m)
-	assertContains(t, out, []string{"Prep Video", "Go Channel"})
+	assertContains(t, out, []string{"Prep Video", "in fakeplayer"})
 	if strings.Contains(out, "[fakeplayer]") {
 		t.Errorf("now-playing strip rendered during preparation:\n%s", out)
 	}
@@ -619,14 +619,14 @@ func TestViewFooter(t *testing.T) {
 		{
 			"queue overlay",
 			Model{Mode: ModeQueueManage},
-			[]string{"d: remove", "q: close"},
-			[]string{"q: quit"},
+			[]string{"d: remove", "q: quit"},
+			nil,
 		},
 		{
 			"history overlay",
 			Model{Mode: ModeHistory},
-			[]string{"q: close"},
 			[]string{"q: quit"},
+			nil,
 		},
 		{
 			"help overlay",

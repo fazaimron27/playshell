@@ -75,6 +75,7 @@ func (v *Vlc) Play(ctx context.Context, url string, opts Opts) (Result, error) {
 	if err != nil {
 		return Result{Reason: ReasonUnknown}, err
 	}
+	opts.Progress(Event{Kind: EventStream, Shape: streamShape(urls)})
 
 	var subFile string
 	if opts.Subtitles {
@@ -111,6 +112,15 @@ func vlcControlArgs(endpoint string) []string {
 	return []string{"--no-one-instance", "--extraintf=rc", "--rc-host=" + endpoint}
 }
 
+// streamShape names the resolved rendition's shape: two URLs mean a split
+// video+audio pair, one a single muxed stream (playmark's stream_shape/1).
+func streamShape(urls []string) string {
+	if len(urls) > 1 {
+		return "split"
+	}
+	return "muxed"
+}
+
 // downloadCaptions runs the best-effort caption chain: probe, select,
 // download. Any failure yields "" — the caller plays without captions.
 // Same shape as Mpv's chain; the selection prefs come from Opts, not a
@@ -118,6 +128,7 @@ func vlcControlArgs(endpoint string) []string {
 func (v *Vlc) downloadCaptions(ctx context.Context, url string, opts Opts) string {
 	probe, err := v.captions.Probe(ctx, url)
 	if err != nil {
+		opts.Progress(Event{Kind: EventCaption})
 		return ""
 	}
 	prefs := config.Settings{
@@ -128,8 +139,10 @@ func (v *Vlc) downloadCaptions(ctx context.Context, url string, opts Opts) strin
 	opts.Progress(Event{Kind: EventChapters, Chapters: Chapters(probe)})
 	track, err := Select(probe, prefs)
 	if err != nil || track.Kind == "" {
+		opts.Progress(Event{Kind: EventCaption})
 		return ""
 	}
+	opts.Progress(Event{Kind: EventCaption, Caption: track})
 	path, err := v.captions.Download(ctx, url, track)
 	if err != nil {
 		return ""

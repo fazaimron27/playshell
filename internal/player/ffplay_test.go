@@ -104,22 +104,13 @@ func TestFfplayIgnoresCaptionAndAuthorOpts(t *testing.T) {
 	}
 }
 
-func TestFfplayPlayArgsResume(t *testing.T) {
+func TestFfplayPlayArgsIgnoreResume(t *testing.T) {
+	// playmark's ffplay backend wires no resume offset (Playback.play passes
+	// nil for ffplay), so no -ss flag is ever added.
 	start := int64(60000)
 	args := ffplayPlayArgs("https://muxed.example.com/stream.m4v", Opts{StartPositionMs: &start})
-	if !containsArg(args, "-ss") || !containsArg(args, "60") {
-		t.Errorf("ffplayPlayArgs %v missing -ss 60 for a 60s resume offset", args)
-	}
-
-	fractional := int64(60500)
-	args = ffplayPlayArgs("https://muxed.example.com/stream.m4v", Opts{StartPositionMs: &fractional})
-	if !containsArg(args, "60.500") {
-		t.Errorf("ffplayPlayArgs %v missing the fractional resume offset 60.500", args)
-	}
-
-	args = ffplayPlayArgs("https://muxed.example.com/stream.m4v", Opts{})
 	if containsArg(args, "-ss") {
-		t.Errorf("ffplayPlayArgs %v should omit -ss when no resume offset is set", args)
+		t.Errorf("ffplayPlayArgs %v should not include -ss (playmark's ffplay has no resume)", args)
 	}
 }
 

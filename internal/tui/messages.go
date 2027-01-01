@@ -152,6 +152,8 @@ const (
 	ProgressPosition
 	ProgressChapters
 	ProgressPaused
+	ProgressStream
+	ProgressCaption
 )
 
 // playProgress reports one progress stage of a preparing or running play.
@@ -166,6 +168,8 @@ type playProgress struct {
 	DurationMs int64        // ProgressPosition
 	Chapters   int          // ProgressChapters
 	Paused     bool         // ProgressPaused
+	Shape      string       // ProgressStream: "split" or "muxed"
+	Caption    string       // ProgressCaption: "manual:<key>" etc, or "none"
 }
 
 func (r playProgress) withRef(ref string) tea.Msg {

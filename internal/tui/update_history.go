@@ -47,14 +47,7 @@ func handleHistoryKey(m Model, msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyRunes:
 		switch string(msg.Runes) {
 		case "q":
-			// q closes the modal like Esc, restoring the saved browse mode —
-			// not a bare quit: the modal opens over any browse mode and a
-			// player may be running, so quitting here would strand it with no
-			// checkpoint write.
-			m.Mode = modeOrList(m.HistoryReturn)
-			m.Status = nil
-			m.StatusKind = ""
-			return m, nil
+			return m, tea.Quit
 		case "j":
 			return moveHistoryBy(m, 1), nil
 		case "k":

@@ -7,6 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/fazaimron27/playshell/internal/config"
 	"github.com/fazaimron27/playshell/internal/player"
 	"github.com/fazaimron27/playshell/internal/source"
 	"github.com/fazaimron27/playshell/internal/store"
@@ -215,6 +216,14 @@ func launchPlay(m Model, item playItem, origin PlayOrigin, returnMode Mode, star
 	playHandlesMu.Unlock()
 
 	state := seedControl(m.Deps.Player)
+	settings := m.Deps.Settings
+	if settings.Player == "" {
+		settings = config.DefaultSettings()
+	}
+	playerName := ""
+	if m.Deps.Player != nil {
+		playerName = m.Deps.Player.Executable()
+	}
 	title, author := item.Title, item.Author
 	m.Playing = &Playing{
 		Ref:             ref,
@@ -232,6 +241,11 @@ func launchPlay(m Model, item playItem, origin PlayOrigin, returnMode Mode, star
 		PositionMs:      nil,
 		DurationMs:      nil,
 		StartPositionMs: startPosition,
+		Stage:           "starting",
+		Player:          playerName,
+		Steps:           playSteps(playerName, item.Local, settings.Subtitles),
+		Stream:          streamPlan(playerName, item.Local, settings.MaxHeight),
+		Captions:        captionsPlan(playerName, item.Local, settings),
 	}
 	m.Mode = ModePlaying
 	m.Resume = nil
@@ -297,6 +311,49 @@ func launchPlay(m Model, item playItem, origin PlayOrigin, returnMode Mode, star
 	return m, cmd
 }
 
+// playSteps is the ordered stages this play will report, used to render the
+// Now Playing panel's checklist (playmark's play_steps/2): a local file goes
+// straight to playing; VLC and ffplay resolve a stream first; captions are
+// attempted only when enabled and the player supports them (mpv, VLC). mpv
+// drives yt-dlp itself, so it has no resolving stage.
+func playSteps(playerName string, local bool, subtitles bool) []string {
+	if local {
+		return []string{player.StagePlaying}
+	}
+	var steps []string
+	if playerName == "vlc" || playerName == "ffplay" {
+		steps = append(steps, player.StageResolving)
+	}
+	if playerName != "ffplay" && subtitles {
+		steps = append(steps, player.StageCaptions)
+	}
+	return append(steps, player.StagePlaying)
+}
+
+// streamPlan seeds the stream step's detail for the pre-resolving players
+// (VLC, ffplay): the configured quality cap, with Result filled in when the
+// backend reports the resolved shape. nil when there is no resolving step.
+func streamPlan(playerName string, local bool, maxHeight int) *StreamPlan {
+	if local || (playerName != "vlc" && playerName != "ffplay") {
+		return nil
+	}
+	return &StreamPlan{MaxHeight: maxHeight}
+}
+
+// captionsPlan seeds the caption step's detail when captions will run (mpv or
+// VLC, non-local, subtitles enabled): the preference chain, with Result filled
+// in when the probe resolves what actually matched. nil otherwise.
+func captionsPlan(playerName string, local bool, s config.Settings) *CaptionsPlan {
+	if local || playerName == "ffplay" || !s.Subtitles {
+		return nil
+	}
+	fallback := ""
+	if s.SubtitleFallback != nil {
+		fallback = *s.SubtitleFallback
+	}
+	return &CaptionsPlan{Default: s.SubtitleDefault, Fallback: fallback}
+}
+
 // seedControl is whether a player can be asked to quit over a control socket
 // (playmark's seed_control/1): mpv and VLC go through Control, which reports
 // when its socket is up (or that it never came); ffplay has no control
@@ -333,6 +390,14 @@ func progressMsgFor(ref string, e player.Event) (tea.Msg, bool) {
 		return playProgress{Ref: ref, Stage: ProgressPaused, Paused: e.Paused}, true
 	case player.EventChapters:
 		return playProgress{Ref: ref, Stage: ProgressChapters, Chapters: e.Chapters}, true
+	case player.EventStream:
+		return playProgress{Ref: ref, Stage: ProgressStream, Shape: e.Shape}, true
+	case player.EventCaption:
+		caption := "none"
+		if e.Caption.Kind != "" {
+			caption = string(e.Caption.Kind) + ":" + e.Caption.Key
+		}
+		return playProgress{Ref: ref, Stage: ProgressCaption, Caption: caption}, true
 	}
 	return nil, false
 }
@@ -577,6 +642,14 @@ func foldProgress(m Model, msg playProgress) (Model, tea.Cmd) {
 		m.Playing.Chapters = &msg.Chapters
 	case ProgressPaused:
 		m.Playing.Paused = msg.Paused
+	case ProgressStream:
+		if m.Playing.Stream != nil {
+			m.Playing.Stream.Result = msg.Shape
+		}
+	case ProgressCaption:
+		if m.Playing.Captions != nil {
+			m.Playing.Captions.Result = msg.Caption
+		}
 	}
 	return maybeUnlock(m), nil
 }

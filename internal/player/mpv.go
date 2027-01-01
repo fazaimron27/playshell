@@ -92,6 +92,7 @@ func (m *Mpv) PlayLocal(ctx context.Context, path string, opts Opts) (Result, er
 func (m *Mpv) downloadCaptions(ctx context.Context, url string, opts Opts) string {
 	probe, err := m.captions.Probe(ctx, url)
 	if err != nil {
+		opts.Progress(Event{Kind: EventCaption})
 		return ""
 	}
 	prefs := config.Settings{
@@ -102,8 +103,10 @@ func (m *Mpv) downloadCaptions(ctx context.Context, url string, opts Opts) strin
 	opts.Progress(Event{Kind: EventChapters, Chapters: Chapters(probe)})
 	track, err := Select(probe, prefs)
 	if err != nil || track.Kind == "" {
+		opts.Progress(Event{Kind: EventCaption})
 		return ""
 	}
+	opts.Progress(Event{Kind: EventCaption, Caption: track})
 	path, err := m.captions.Download(ctx, url, track)
 	if err != nil {
 		return ""

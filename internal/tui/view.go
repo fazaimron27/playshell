@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
 
+	"github.com/fazaimron27/playshell/internal/player"
 	"github.com/fazaimron27/playshell/internal/source"
 )
 
@@ -262,7 +264,7 @@ func body(m Model) string {
 	}
 	switch {
 	case page.Mode == ModePlaying:
-		return nowPlayingPanel(page.Playing)
+		return nowPlayingPanel(page)
 	case showingVideos(page):
 		return videosBody(page)
 	case isSearchMode(page.Mode):
@@ -293,9 +295,25 @@ func channelPlaylistsLoadingBody(m Model) string {
 		name = *m.ChannelPlaylistChannelName
 	}
 	if name == "" {
-		return warnStyle.Render("Loading playlists...")
+		return paragraphBox(m, " Playlists ", "Loading playlists…", infoStyle)
 	}
-	return warnStyle.Render("Loading playlists from " + name + "...")
+	return paragraphBox(m, " Playlists ", "Loading playlists from "+name+"…", infoStyle)
+}
+
+// paragraphBox renders a centered paragraph inside the rounded info box with
+// a title line, mirroring playmark's Paragraph block (loading states, search
+// input hint, now-playing panel).
+func paragraphBox(m Model, title, text string, style lipgloss.Style) string {
+	inner := effectiveWidth(m) - 4
+	if inner < 10 {
+		inner = 10
+	}
+	var lines []string
+	if title != "" {
+		lines = append(lines, tableTitleStyle.Render(title))
+	}
+	lines = append(lines, style.Align(lipgloss.Center).Width(inner).Render(text))
+	return infoBoxStyle.Width(inner + 2).Render(strings.Join(lines, "\n"))
 }
 
 // channelPlaylistsBody renders the channel's non-playable playlist containers,
@@ -307,11 +325,15 @@ func channelPlaylistsBody(m Model) string {
 	for _, c := range playlists {
 		rows = append(rows, []string{c.Title})
 	}
+	title := " Playlists "
+	if m.ChannelPlaylistFilter != "" {
+		title = fmt.Sprintf(`Playlists — "%s" (%d/%d)`, m.ChannelPlaylistFilter, len(playlists), len(m.ChannelPlaylists))
+	}
 	empty := "No playlists found for this channel."
 	if m.ChannelPlaylistFilter != "" {
 		empty = `No matches for "` + m.ChannelPlaylistFilter + `".`
 	}
-	return table(effectiveWidth(m), visibleRowBudget(m), " Channel playlists ", []string{"Playlist"}, rows, []int{100}, m.ChannelPlaylistSelected, empty)
+	return table(effectiveWidth(m), visibleRowBudget(m), title, []string{"Playlist"}, rows, []int{100}, m.ChannelPlaylistSelected, empty)
 }
 
 // baseBody renders the four base lists, each narrowed by the active filter
@@ -327,35 +349,58 @@ func baseBody(m Model) string {
 		for _, b := range bookmarks {
 			rows = append(rows, []string{b.Title, b.Channel})
 		}
-		return table(effectiveWidth(m), visibleRowBudget(m), " Bookmarks ", []string{"Title", "Channel"}, rows, []int{65, 35}, m.Selected,
-			`No bookmarks yet. Press "a" to add one.`)
+		title := filterTitle(m, " Bookmarks ", len(bookmarks), len(m.Bookmarks))
+		empty := filterEmpty(m, "No bookmarks yet.\n\nPress \"a\" to add one, or Tab for Subscriptions.")
+		return table(effectiveWidth(m), visibleRowBudget(m), title, []string{"Title", "Channel"}, rows, []int{65, 35}, m.Selected, empty)
 	case ViewSubscriptions:
 		subscriptions := narrow(m.Subscriptions, m.Filter, subscriptionFields())
 		rows := make([][]string, 0, len(subscriptions))
 		for _, s := range subscriptions {
 			rows = append(rows, []string{s.Name, s.URL})
 		}
-		return table(effectiveWidth(m), visibleRowBudget(m), " Subscriptions ", []string{"Channel", "URL"}, rows, []int{40, 60}, m.Selected,
-			`No subscriptions yet. Press "a" to add a channel.`)
+		title := filterTitle(m, " Subscriptions ", len(subscriptions), len(m.Subscriptions))
+		empty := filterEmpty(m, "No subscriptions yet.\n\nPress \"a\" to add a channel, or Tab for Playlists.")
+		return table(effectiveWidth(m), visibleRowBudget(m), title, []string{"Channel", "URL"}, rows, []int{40, 60}, m.Selected, empty)
 	case ViewPlaylists:
 		playlists := narrow(m.Playlists, m.Filter, playlistFields())
 		rows := make([][]string, 0, len(playlists))
 		for _, p := range playlists {
 			rows = append(rows, []string{p.Title, p.Channel})
 		}
-		return table(effectiveWidth(m), visibleRowBudget(m), " Playlists ", []string{"Playlist", "Channel"}, rows, []int{40, 60}, m.Selected,
-			`No playlists yet. Press "a" to add a YouTube playlist.`)
+		title := filterTitle(m, " Playlists ", len(playlists), len(m.Playlists))
+		empty := filterEmpty(m, "No playlists yet.\n\nPress \"a\" to add a YouTube playlist, or Tab for Locals.")
+		return table(effectiveWidth(m), visibleRowBudget(m), title, []string{"Playlist", "Channel"}, rows, []int{40, 60}, m.Selected, empty)
 	case ViewLocals:
 		locals := narrow(m.Locals, m.Filter, localFields())
 		rows := make([][]string, 0, len(locals))
 		for _, l := range locals {
 			rows = append(rows, []string{l.Name, l.Path})
 		}
-		return table(effectiveWidth(m), visibleRowBudget(m), " Locals ", []string{"Name", "Directory"}, rows, []int{40, 60}, m.Selected,
-			`No local directories yet. Press "a" to register one.`)
+		title := filterTitle(m, " Locals ", len(locals), len(m.Locals))
+		empty := filterEmpty(m, "No local directories yet.\n\nPress \"a\" to register one, or Tab for Bookmarks.")
+		return table(effectiveWidth(m), visibleRowBudget(m), title, []string{"Name", "Directory"}, rows, []int{40, 60}, m.Selected, empty)
 	default:
 		return warnStyle.Render("No items.")
 	}
+}
+
+// filterTitle appends the active filter term and the shown/total count to a
+// table title (playmark's filter_title/3). An empty filter leaves the title
+// untouched.
+func filterTitle(m Model, title string, shown, total int) string {
+	if m.Filter == "" {
+		return title
+	}
+	return fmt.Sprintf(`%s — "%s" (%d/%d)`, strings.TrimSpace(title), m.Filter, shown, total)
+}
+
+// filterEmpty swaps the empty-state text for a no-matches message when a
+// filter term is active (playmark's filter_empty/2).
+func filterEmpty(m Model, text string) string {
+	if m.Filter == "" {
+		return text
+	}
+	return fmt.Sprintf(`No matches for "%s".`, m.Filter)
 }
 
 // videosBody renders the videos listing in one of three layouts, mirroring
@@ -365,6 +410,7 @@ func baseBody(m Model) string {
 // term, matching visibleListWith (local entries match their file name; videos
 // match their title) so the cursor and rendering never diverge.
 func videosBody(m Model) string {
+	title, empty := videosLabels(m)
 	switch {
 	case m.View == ViewLocals:
 		localRows := narrow(m.LocalRows, m.Filter, []func(source.LocalEntry) string{
@@ -374,24 +420,42 @@ func videosBody(m Model) string {
 		for _, e := range localRows {
 			rows = append(rows, []string{e.Name, localEntryType(e)})
 		}
-		return table(effectiveWidth(m), visibleRowBudget(m), " Files ", []string{"Name", "Type"}, rows, []int{80, 20}, m.Selected,
-			"No media files or folders in this directory.")
+		return table(effectiveWidth(m), visibleRowBudget(m), filterTitle(m, title, len(localRows), len(m.LocalRows)),
+			[]string{"Name", "Type"}, rows, []int{80, 20}, m.Selected, filterEmpty(m, empty))
 	case m.VideoTab == source.TabStreams:
 		videos := narrow(m.Videos, m.Filter, videoFields())
 		rows := make([][]string, 0, len(videos))
 		for _, v := range videos {
 			rows = append(rows, []string{v.Title, liveBadge(v.Live)})
 		}
-		return table(effectiveWidth(m), visibleRowBudget(m), " Streams ", []string{"Title", "Status"}, rows, []int{85, 15}, m.Selected,
-			"No streams in this channel.")
+		return table(effectiveWidth(m), visibleRowBudget(m), filterTitle(m, title, len(videos), len(m.Videos)),
+			[]string{"Title", "Status"}, rows, []int{85, 15}, m.Selected, filterEmpty(m, empty))
 	default:
 		videos := narrow(m.Videos, m.Filter, videoFields())
 		rows := make([][]string, 0, len(videos))
 		for _, v := range videos {
 			rows = append(rows, videoRow(v))
 		}
-		return table(effectiveWidth(m), visibleRowBudget(m), " Videos ", []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.Selected,
-			"No videos in this channel.")
+		return table(effectiveWidth(m), visibleRowBudget(m), filterTitle(m, title, len(videos), len(m.Videos)),
+			[]string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.Selected, filterEmpty(m, empty))
+	}
+}
+
+// videosLabels names the videos listing's table title and empty-state text,
+// mirroring playmark's videos_labels/1: a playlist's videos (opened from a
+// saved playlist or a channel-playlist container) say "Playlist videos", a
+// local folder uses its breadcrumb, the Streams tab badges live status, and
+// the ordinary channel listing is "Videos".
+func videosLabels(m Model) (title, empty string) {
+	switch {
+	case m.VideosReturn == ModeChannelPlaylists || m.View == ViewPlaylists:
+		return " Playlist videos ", "No available videos."
+	case m.View == ViewLocals:
+		return " " + localBreadcrumb(m) + " ", "No media files or folders in this directory."
+	case m.VideoTab == source.TabStreams:
+		return " Streams ", "No streams in this channel."
+	default:
+		return " Videos ", "No videos in this channel."
 	}
 }
 
@@ -399,19 +463,23 @@ func videosBody(m Model) string {
 // overlay's own list, narrowed by its own filter term, with its own cursor.
 // The loading state renders an empty table with a hint.
 func searchBody(m Model) string {
-	if m.Mode == ModeSearchInput || m.Mode == ModeSearchLoading {
-		hint := "Type a query and press Enter."
-		if m.Mode == ModeSearchLoading {
-			hint = "Searching…"
-		}
-		return table(effectiveWidth(m), visibleRowBudget(m), " Search ", []string{"Title", "Duration", "Views"}, nil, []int{64, 16, 20}, 0, hint)
+	if m.Mode == ModeSearchInput {
+		return paragraphBox(m, " Search ", "Search YouTube.\n\nType a query below and press Enter.", warnStyle)
+	}
+	if m.Mode == ModeSearchLoading {
+		return paragraphBox(m, " Search ", "Searching for "+m.SearchQuery+"…", infoStyle)
 	}
 	rows := make([][]string, 0, len(m.SearchVideos))
 	for _, v := range visibleSearch(m) {
 		rows = append(rows, videoRow(v))
 	}
-	return table(effectiveWidth(m), visibleRowBudget(m), " Search ", []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.SearchSelected,
-		"No search results.")
+	title := " Search results — " + m.SearchQuery + " "
+	empty := "No results."
+	if m.SearchFilter != "" {
+		title = fmt.Sprintf(`Search results — "%s" (%d/%d)`, m.SearchFilter, len(rows), len(m.SearchVideos))
+		empty = fmt.Sprintf(`No matches for "%s".`, m.SearchFilter)
+	}
+	return table(effectiveWidth(m), visibleRowBudget(m), title, []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.SearchSelected, empty)
 }
 
 // exploreBody renders the explore recommendations table: the same
@@ -419,15 +487,14 @@ func searchBody(m Model) string {
 // list. The loading state renders an empty table with a hint.
 func exploreBody(m Model) string {
 	if m.Mode == ModeExploreLoading {
-		return table(effectiveWidth(m), visibleRowBudget(m), " Explore ", []string{"Title", "Duration", "Views"}, nil, []int{64, 16, 20}, 0,
-			"Loading YouTube recommendations…")
+		return paragraphBox(m, " Explore ", "Loading YouTube recommendations…", infoStyle)
 	}
 	rows := make([][]string, 0, len(m.ExploreVideos))
 	for _, v := range m.ExploreVideos {
 		rows = append(rows, videoRow(v))
 	}
 	return table(effectiveWidth(m), visibleRowBudget(m), " Explore ", []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.ExploreSelected,
-		"No recommendations.")
+		"No recommendations found.\n\nPress Esc to return, then E to try again.")
 }
 
 // queueBody renders the queue-manage table: # / Title / Source over the
@@ -435,15 +502,15 @@ func exploreBody(m Model) string {
 // play-path fork is visible; empty renders a hint.
 func queueBody(m Model) string {
 	rows := make([][]string, 0, len(m.Queue))
-	for i, q := range m.Queue {
+	for _, q := range m.Queue {
 		source := "YouTube"
 		if q.Local {
 			source = "Local"
 		}
-		rows = append(rows, []string{strconv.Itoa(i + 1), q.Title, source})
+		rows = append(rows, []string{q.Title, source})
 	}
-	return table(effectiveWidth(m), visibleRowBudget(m), " Queue ", []string{"#", "Title", "Source"}, rows, []int{5, 75, 20}, m.QueueSelected,
-		"Queue is empty. Press \"e\" on a video to enqueue it.")
+	return table(effectiveWidth(m), visibleRowBudget(m), " Queue ", []string{"Title", "Source"}, rows, []int{80, 20}, m.QueueSelected,
+		"Queue is empty.\n\nPress \"e\" on a bookmark, video, or file to add it here.")
 }
 
 // historyBody renders the watch-history table: Title / Played over the
@@ -452,10 +519,30 @@ func queueBody(m Model) string {
 func historyBody(m Model) string {
 	rows := make([][]string, 0, len(m.History))
 	for _, h := range m.History {
-		rows = append(rows, []string{h.Title, h.PlayedAt.Format("2006-01-02 15:04")})
+		rows = append(rows, []string{h.Title, historyWhen(h.PlayedAt)})
 	}
-	return table(effectiveWidth(m), visibleRowBudget(m), " History ", []string{"Title", "Played"}, rows, []int{75, 25}, m.HistorySelected,
-		"No watch history yet. Plays land here automatically.")
+	return table(effectiveWidth(m), visibleRowBudget(m), " History ", []string{"Title", "When"}, rows, []int{80, 20}, m.HistorySelected,
+		"No history yet.\n\nPlay something to see it here.")
+}
+
+// historyWhen renders a played_at as a compact relative age ("just now",
+// "5m ago", "3h ago", "2d ago"), mirroring playmark's history_when/1. A zero
+// timestamp renders blank.
+func historyWhen(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	secs := int(time.Since(t).Seconds())
+	switch {
+	case secs < 60:
+		return "just now"
+	case secs < 3600:
+		return fmt.Sprintf("%dm ago", secs/60)
+	case secs < 86_400:
+		return fmt.Sprintf("%dh ago", secs/3600)
+	default:
+		return fmt.Sprintf("%dd ago", secs/86_400)
+	}
 }
 
 // helpBody renders the static keybinding reference. It is hand-authored and
@@ -468,8 +555,8 @@ func helpBody() string {
 		"  ?: this help   q: quit",
 		"",
 		"Lists (bookmarks, subscriptions, playlists, locals, videos)",
-		"  j/k or up/down: move   g/Home: top   G/End: bottom",
-		"  PageUp/PageDown: page   /: filter   Enter: play/open",
+		"  j/k or ↑/↓: move        g/Home: top     G/End: bottom",
+		"  PageUp/PageDown: page   /: filter       Enter: play/open",
 		"  a: add   d: delete   Tab: next view",
 		"  b: bookmark (video lists)",
 		"  e: queue (tail)   n: play next (after head)",
@@ -481,16 +568,12 @@ func helpBody() string {
 		"  Enter on a playlist: open   p on a playlist: save",
 		"",
 		"Queue (Q)",
-		"  j/k: move   [/]: reorder   d: remove   c: clear",
-		"  Enter: play from top   e/n: enqueue   Esc: close",
+		"  j/k: move   [ / ]: reorder   d: remove   c: clear",
+		"  Enter: play from top   Esc: close",
 		"",
 		"History (H)",
 		"  j/k: move   Enter: replay   e: queue   n: play next",
 		"  d: remove   c: clear   Esc: close",
-		"",
-		"Search (S) / Explore (E)",
-		"  Enter: play   b: bookmark   e: queue   n: play next",
-		"  Esc: back",
 		"",
 		"Filter (/)",
 		"  type to narrow   Enter/Esc: keep   Esc again: clear",
@@ -743,27 +826,151 @@ func nowPlayingStrip(m Model) string {
 	return stripStyle.Render(line)
 }
 
-// nowPlayingPanel is the body during playback preparation: what is playing,
-// who made it, and whether the player can be controlled yet. playmark's panel
-// additionally walks a checklist of play steps; the Go model carries no step
-// list, so the panel stays minimal.
-func nowPlayingPanel(p *Playing) string {
+// nowPlayingPanel is the body during playback preparation: the video title,
+// where it is playing, any resume offset, the chapter count, and the ordered
+// step checklist (playmark's now_playing/1 and now_playing_text/1). The
+// checklist advances as the backend reports each stage: steps before the
+// current one read "done", the current one "in progress", the rest "waiting".
+func nowPlayingPanel(m Model) string {
+	p := m.Playing
 	if p == nil {
-		return infoBoxStyle.Render("Playing…")
+		return paragraphBox(m, " Now playing ", "Playing…", infoStyle)
 	}
-	lines := []string{stripStyle.Render("▶ " + orUnknown(p.Title))}
-	if p.Author != nil && strings.TrimSpace(*p.Author) != "" {
-		lines = append(lines, strings.TrimSpace(*p.Author))
+	playerName := p.Player
+	if playerName == "" && m.Deps.Player != nil {
+		playerName = m.Deps.Player.Executable()
 	}
-	lines = append(lines, "control: "+controlLabel(p.Control))
+	lines := []string{p.Title, "", "in " + playerName + resumeDetail(p) + chaptersDetail(p), "", stepChecklist(p)}
+	return paragraphBox(m, " Now playing ", strings.Join(lines, "\n"), lipgloss.NewStyle())
+}
+
+// resumeDetail is the "resuming at M:SS" line fragment when the play launched
+// from a positive checkpoint; empty otherwise.
+func resumeDetail(p *Playing) string {
+	if p.StartPositionMs != nil && *p.StartPositionMs > 0 {
+		return "\n\nresuming at " + playbackTime(*p.StartPositionMs)
+	}
+	return ""
+}
+
+// chaptersDetail is the chapter-count fragment when the caption probe
+// reported one; empty otherwise.
+func chaptersDetail(p *Playing) string {
 	if p.Chapters != nil && *p.Chapters > 0 {
 		noun := "chapters"
 		if *p.Chapters == 1 {
 			noun = "chapter"
 		}
-		lines = append(lines, fmt.Sprintf("%d %s", *p.Chapters, noun))
+		return fmt.Sprintf("\n\n%d %s", *p.Chapters, noun)
 	}
-	return infoBoxStyle.Align(lipgloss.Center).Render(strings.Join(lines, "\n"))
+	return ""
+}
+
+// stepChecklist renders one "[status     ] label" line per planned step,
+// relative to the stage the backend last reported (playmark's step_line/4).
+func stepChecklist(p *Playing) string {
+	stage := p.Stage
+	lines := make([]string, 0, len(p.Steps))
+	for _, step := range p.Steps {
+		status := "waiting"
+		if step == stage {
+			status = "in progress"
+		} else if stepIndex(p.Steps, step) < stepIndex(p.Steps, stage) {
+			status = "done"
+		}
+		lines = append(lines, fmt.Sprintf("[%-11s] %s", status, stepLabel(step, p)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func stepIndex(steps []string, step string) int {
+	for i, s := range steps {
+		if s == step {
+			return i
+		}
+	}
+	return -1
+}
+
+// stepLabel names one step, with detail where the plan carries it: the
+// resolving step shows the quality cap and (once reported) the resolved
+// shape; the captions step shows the language preference and (once reported)
+// the concrete track.
+func stepLabel(step string, p *Playing) string {
+	switch step {
+	case "playing":
+		return "Playing"
+	case "resolving":
+		if p.Stream == nil {
+			return "Resolving stream"
+		}
+		return "Resolving stream — " + streamDetail(p.Stream)
+	case "captions":
+		if p.Captions == nil {
+			return "Captions"
+		}
+		return "Captions — " + captionDetail(p.Captions)
+	}
+	return step
+}
+
+func streamDetail(s *StreamPlan) string {
+	switch s.Result {
+	case "":
+		return fmt.Sprintf("up to %dp", s.MaxHeight)
+	case "split":
+		return fmt.Sprintf("%dp cap, video+audio", s.MaxHeight)
+	case "muxed":
+		return fmt.Sprintf("%dp cap, muxed", s.MaxHeight)
+	default:
+		return "resolving"
+	}
+}
+
+func captionDetail(c *CaptionsPlan) string {
+	switch {
+	case c.Result == "":
+		detail := "seeking " + langOrUnknown(c.Default)
+		if c.Fallback != "" {
+			detail += ", fallback " + langOrUnknown(c.Fallback)
+		}
+		return detail
+	case c.Result == "none":
+		return "none available"
+	}
+	kind, key, _ := strings.Cut(c.Result, ":")
+	switch kind {
+	case "manual":
+		return langOrUnknown(key) + ", uploader-provided"
+	case "translated":
+		return langOrUnknown(key) + ", auto-translated"
+	case "auto":
+		return langOrUnknown(key) + ", auto-generated"
+	}
+	return c.Result
+}
+
+func langOrUnknown(code string) string {
+	if code == "" {
+		return "?"
+	}
+	return code
+}
+
+// playbackTime formats a millisecond offset as M:SS under an hour or
+// H:MM:SS beyond, mirroring playmark's playback_time/1.
+func playbackTime(milliseconds int64) string {
+	if milliseconds < 0 {
+		milliseconds = 0
+	}
+	seconds := milliseconds / 1000
+	hours := seconds / 3600
+	minutes := (seconds % 3600) / 60
+	secs := seconds % 60
+	if hours > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", hours, minutes, secs)
+	}
+	return fmt.Sprintf("%d:%02d", minutes, secs)
 }
 
 func controlLabel(c ControlState) string {
@@ -891,51 +1098,73 @@ func statusStyle(kind StatusKind) lipgloss.Style {
 
 func footerContent(m Model) (string, lipgloss.Style) {
 	if m.Status != nil && *m.Status != "" {
+		if m.StatusKind == StatusError {
+			return shortError(*m.Status), errorStyle
+		}
 		return *m.Status, statusStyle(m.StatusKind)
 	}
 	if m.Confirm != nil {
 		return fmt.Sprintf("%s  (y: yes | any other key: cancel)", m.Confirm.Prompt), warnStyle
 	}
 	if m.Resume != nil {
-		return fmt.Sprintf("Resume %q?  (y: resume | n: start over | Esc: cancel)", m.Resume.Title), warnStyle
+		position := int64(0)
+		if m.PendingResume != nil && m.PendingResume.PositionMs != nil {
+			position = *m.PendingResume.PositionMs
+		}
+		return fmt.Sprintf("Resume %q from %s?  (y: resume | n: start over | Esc: cancel)", m.Resume.Title, playbackTime(position)), warnStyle
 	}
-	// With an active filter, the base modes surface the clear/edit keys
-	// instead of the full hint row.
+	// With an active filter, base and video lists surface the clear/edit keys
+	// instead of the full hint row (playmark's footer_content/1 order: local
+	// videos first, then the generic clause).
+	if m.Filter != "" && m.Mode == ModeVideos && m.View == ViewLocals {
+		return fmt.Sprintf(`filtering "%s" | /: edit | Esc: clear | j/k | Enter: open/play | r: refresh`, m.Filter), hintStyle
+	}
 	if m.Filter != "" && (m.Mode == ModeList || m.Mode == ModeVideos) {
-		return fmt.Sprintf("filtering %q | /: edit | Esc: clear | j/k | Enter: select", m.Filter), hintStyle
+		return fmt.Sprintf(`filtering "%s" | /: edit | Esc: clear | j/k | Enter: select`, m.Filter), hintStyle
 	}
 
 	switch m.Mode {
 	case ModeInput:
 		return "Enter: add | Esc: cancel", hintStyle
-	case ModeFilter:
-		return "type to filter | Enter/Esc: keep | backspace: edit", hintStyle
-	case ModePlaying:
-		return "Preparing playback… (Esc to cancel)", infoStyle
+	case ModeSearchInput:
+		return "Enter: search | Esc: back", hintStyle
 	case ModeFetching:
 		return "Working… (Esc to cancel)", infoStyle
-	case ModeLoading, ModeChannelPlaylistsLoading, ModeExploreLoading:
+	case ModeLoading:
 		return "Loading… (Esc to cancel)", infoStyle
 	case ModeSearchLoading:
 		return "Searching… (Esc to cancel)", infoStyle
+	case ModeExploreLoading, ModeChannelPlaylistsLoading:
+		return "Loading… (Esc to cancel)", infoStyle
+	case ModeFilter, ModeSearchFilter, ModeChannelPlaylistsFilter:
+		return "type to filter | Enter/Esc: keep | backspace: edit", hintStyle
+	case ModeQueueManage:
+		return "j/k | [/]: move | d: remove | c: clear | Enter: play | Esc: back | q: quit", hintStyle
+	case ModeHelp:
+		return "Esc/?: close | q: quit", hintStyle
+	case ModeHistory:
+		return "j/k | Enter: play | e: queue | n: play next | d: remove | c: clear | Esc: back | q: quit", hintStyle
+	case ModeExplore:
+		return "j/k | Enter: play | b: bookmark | e: queue | n: play next | Esc: back\nQ: queue | H: history | q: quit", hintStyle
+	case ModeSearchResults:
+		if m.SearchFilter != "" {
+			return fmt.Sprintf("filtering \"%s\" | /: edit | Esc: clear | j/k | Enter: play\nS: new | Q: queue | H: history | q: quit", m.SearchFilter), hintStyle
+		}
+		return "j/k | Enter: play | b: bookmark | e: queue | n: play next | /: filter | S: new | Esc: back\nQ: queue | H: history | q: quit", hintStyle
+	case ModePlaying:
+		if m.Playing != nil && m.Playing.Stage == player.StagePlaying {
+			return "Starting player… (Esc to cancel)", infoStyle
+		}
+		return "Preparing playback… (Esc to cancel)", infoStyle
+	case ModeChannelPlaylists:
+		if m.ChannelPlaylistFilter != "" {
+			return fmt.Sprintf("filtering \"%s\" | /: edit | Esc: clear | j/k | Enter: open\np: save | v: videos | s: streams\nS: search | E: explore | Q: queue | H: history | q: quit", m.ChannelPlaylistFilter), hintStyle
+		}
+		return "j/k | Enter: open | p: save | /: filter | Esc: back\nv: videos | s: streams\nS: search | E: explore | Q: queue | H: history | q: quit", hintStyle
 	case ModeList:
 		return browseFooter(m.View), hintStyle
 	case ModeVideos:
 		return videoFooter(m), hintStyle
-	case ModeQueueManage:
-		return "j/k | [/]: move | d: remove | c: clear | Enter: play | Esc: back | q: close", hintStyle
-	case ModeHistory:
-		return "j/k | Enter: replay | e: queue | n: play next | d: remove | c: clear | Esc: back | q: close", hintStyle
-	case ModeHelp:
-		return "Esc/?: close | q: quit", hintStyle
-	case ModeExplore:
-		return "j/k | Enter: play | b: bookmark | e: queue | n: play next | Esc: back\nQ: queue | H: history | q: quit", hintStyle
-	case ModeSearchInput:
-		return "Enter: search | Esc: back", hintStyle
-	case ModeSearchResults, ModeSearchFilter:
-		return "j/k | Enter: play | b: bookmark | e: queue | n: play next | /: filter | S: new | Esc: back\nQ: queue | H: history | q: quit", hintStyle
-	case ModeChannelPlaylists, ModeChannelPlaylistsFilter:
-		return "j/k | Enter: open | p: save | /: filter | Esc: back\nv: videos | s: streams\nS: search | E: explore | Q: queue | H: history | q: quit", hintStyle
 	case ModeConfirm:
 		return "y: yes | any other key: cancel", hintStyle
 	case ModeResume:
@@ -943,6 +1172,26 @@ func footerContent(m Model) (string, lipgloss.Style) {
 	default:
 		return "q: quit", hintStyle
 	}
+}
+
+// errorMaxLen caps a collapsed error status (playmark's @error_max_len).
+const errorMaxLen = 120
+
+// shortError collapses a multi-line error status (often raw stderr) to its
+// first non-blank trimmed line, capped at errorMaxLen runes with an ellipsis,
+// so it fits the footer (playmark's short_error/1).
+func shortError(msg string) string {
+	first := ""
+	for _, line := range strings.Split(msg, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			first = trimmed
+			break
+		}
+	}
+	if runes := []rune(first); len(runes) > errorMaxLen {
+		return string(runes[:errorMaxLen-1]) + "…"
+	}
+	return first
 }
 
 // browseFooter is the base list footer: the list's own keys over the global

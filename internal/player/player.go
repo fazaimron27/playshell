@@ -68,6 +68,13 @@ const (
 	// EventChapters carries the video's chapter count in Chapters, reported
 	// from the same metadata probe that selects a caption track.
 	EventChapters
+	// EventStream carries the resolved stream's shape in Shape ("split" or
+	// "muxed"), reported by the pre-resolving backends (VLC, ffplay).
+	EventStream
+	// EventCaption carries what the caption preference chain resolved to in
+	// Caption (zero Kind means none matched), reported before the fetch so
+	// the Now Playing panel can show the concrete result.
+	EventCaption
 )
 
 // Control values for EventControl events: the player can (ready) or cannot
@@ -87,6 +94,8 @@ type Event struct {
 	Paused     bool   // EventPaused
 	Control    string // EventControl
 	Chapters   int    // EventChapters
+	Shape      string // EventStream: "split" or "muxed"
+	Caption    Track  // EventCaption: selected track; zero Kind means none
 }
 
 // ProgressFunc reports a playback Event to the UI. The facade defaults it to a

@@ -119,6 +119,7 @@ func buildDeps(db *sqlx.DB, settings config.Settings) tui.Deps {
 		LocalFiles:      source.NewLocalFilesStore(),
 		Metadata:        metadata,
 		Player:          player.NewPlayback(settings.Player, settings),
+		Settings:        settings,
 	}
 }
 
