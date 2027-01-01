@@ -81,6 +81,49 @@ func effectiveWidth(m Model) int {
 	return defaultWidth
 }
 
+// defaultHeight is the fallback terminal height before the first
+// tea.WindowSizeMsg arrives (and in tests that build a zero-value Model).
+const defaultHeight = 24
+
+// effectiveHeight returns the terminal height to lay out against: the reported
+// height when known, else the default.
+func effectiveHeight(m Model) int {
+	if m.Height > 0 {
+		return m.Height
+	}
+	return defaultHeight
+}
+
+// lineCount reports how many display rows s occupies.
+func lineCount(s string) int {
+	if s == "" {
+		return 0
+	}
+	return strings.Count(s, "\n") + 1
+}
+
+// visibleRowBudget is how many table rows fit on screen once the header,
+// footer, an open input row and the now-playing strip are accounted for. The
+// table block itself costs 4 lines of chrome (top border, title, header row,
+// bottom border) plus one row of breathing room. Mirrors ratatui's TableState
+// scrolling: the list window follows the cursor instead of overflowing the
+// terminal.
+func visibleRowBudget(m Model) int {
+	used := lineCount(header(m)) + lineCount(footer(m))
+	if row := inputRow(m); row != "" {
+		used += lineCount(row)
+	}
+	if m.Playing != nil && m.Mode != ModePlaying {
+		used++ // the one-row now-playing strip
+	}
+	const chrome = 4
+	budget := effectiveHeight(m) - used - chrome - 1
+	if budget < 1 {
+		budget = 1
+	}
+	return budget
+}
+
 // View renders the model as the TUI's screen: the header line, the body for
 // the current mode, the input row when a text field is open, the one-row
 // now-playing strip while a player is running, and the footer. Pure — state
@@ -268,7 +311,7 @@ func channelPlaylistsBody(m Model) string {
 	if m.ChannelPlaylistFilter != "" {
 		empty = `No matches for "` + m.ChannelPlaylistFilter + `".`
 	}
-	return table(effectiveWidth(m), " Channel playlists ", []string{"Playlist"}, rows, []int{100}, m.ChannelPlaylistSelected, empty)
+	return table(effectiveWidth(m), visibleRowBudget(m), " Channel playlists ", []string{"Playlist"}, rows, []int{100}, m.ChannelPlaylistSelected, empty)
 }
 
 // baseBody renders the four base lists, each narrowed by the active filter
@@ -284,7 +327,7 @@ func baseBody(m Model) string {
 		for _, b := range bookmarks {
 			rows = append(rows, []string{b.Title, b.Channel})
 		}
-		return table(effectiveWidth(m), " Bookmarks ", []string{"Title", "Channel"}, rows, []int{65, 35}, m.Selected,
+		return table(effectiveWidth(m), visibleRowBudget(m), " Bookmarks ", []string{"Title", "Channel"}, rows, []int{65, 35}, m.Selected,
 			`No bookmarks yet. Press "a" to add one.`)
 	case ViewSubscriptions:
 		subscriptions := narrow(m.Subscriptions, m.Filter, subscriptionFields())
@@ -292,7 +335,7 @@ func baseBody(m Model) string {
 		for _, s := range subscriptions {
 			rows = append(rows, []string{s.Name, s.URL})
 		}
-		return table(effectiveWidth(m), " Subscriptions ", []string{"Channel", "URL"}, rows, []int{40, 60}, m.Selected,
+		return table(effectiveWidth(m), visibleRowBudget(m), " Subscriptions ", []string{"Channel", "URL"}, rows, []int{40, 60}, m.Selected,
 			`No subscriptions yet. Press "a" to add a channel.`)
 	case ViewPlaylists:
 		playlists := narrow(m.Playlists, m.Filter, playlistFields())
@@ -300,7 +343,7 @@ func baseBody(m Model) string {
 		for _, p := range playlists {
 			rows = append(rows, []string{p.Title, p.Channel})
 		}
-		return table(effectiveWidth(m), " Playlists ", []string{"Playlist", "Channel"}, rows, []int{40, 60}, m.Selected,
+		return table(effectiveWidth(m), visibleRowBudget(m), " Playlists ", []string{"Playlist", "Channel"}, rows, []int{40, 60}, m.Selected,
 			`No playlists yet. Press "a" to add a YouTube playlist.`)
 	case ViewLocals:
 		locals := narrow(m.Locals, m.Filter, localFields())
@@ -308,7 +351,7 @@ func baseBody(m Model) string {
 		for _, l := range locals {
 			rows = append(rows, []string{l.Name, l.Path})
 		}
-		return table(effectiveWidth(m), " Locals ", []string{"Name", "Directory"}, rows, []int{40, 60}, m.Selected,
+		return table(effectiveWidth(m), visibleRowBudget(m), " Locals ", []string{"Name", "Directory"}, rows, []int{40, 60}, m.Selected,
 			`No local directories yet. Press "a" to register one.`)
 	default:
 		return warnStyle.Render("No items.")
@@ -331,7 +374,7 @@ func videosBody(m Model) string {
 		for _, e := range localRows {
 			rows = append(rows, []string{e.Name, localEntryType(e)})
 		}
-		return table(effectiveWidth(m), " Files ", []string{"Name", "Type"}, rows, []int{80, 20}, m.Selected,
+		return table(effectiveWidth(m), visibleRowBudget(m), " Files ", []string{"Name", "Type"}, rows, []int{80, 20}, m.Selected,
 			"No media files or folders in this directory.")
 	case m.VideoTab == source.TabStreams:
 		videos := narrow(m.Videos, m.Filter, videoFields())
@@ -339,7 +382,7 @@ func videosBody(m Model) string {
 		for _, v := range videos {
 			rows = append(rows, []string{v.Title, liveBadge(v.Live)})
 		}
-		return table(effectiveWidth(m), " Streams ", []string{"Title", "Status"}, rows, []int{85, 15}, m.Selected,
+		return table(effectiveWidth(m), visibleRowBudget(m), " Streams ", []string{"Title", "Status"}, rows, []int{85, 15}, m.Selected,
 			"No streams in this channel.")
 	default:
 		videos := narrow(m.Videos, m.Filter, videoFields())
@@ -347,7 +390,7 @@ func videosBody(m Model) string {
 		for _, v := range videos {
 			rows = append(rows, videoRow(v))
 		}
-		return table(effectiveWidth(m), " Videos ", []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.Selected,
+		return table(effectiveWidth(m), visibleRowBudget(m), " Videos ", []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.Selected,
 			"No videos in this channel.")
 	}
 }
@@ -361,13 +404,13 @@ func searchBody(m Model) string {
 		if m.Mode == ModeSearchLoading {
 			hint = "Searching…"
 		}
-		return table(effectiveWidth(m), " Search ", []string{"Title", "Duration", "Views"}, nil, []int{64, 16, 20}, 0, hint)
+		return table(effectiveWidth(m), visibleRowBudget(m), " Search ", []string{"Title", "Duration", "Views"}, nil, []int{64, 16, 20}, 0, hint)
 	}
 	rows := make([][]string, 0, len(m.SearchVideos))
 	for _, v := range visibleSearch(m) {
 		rows = append(rows, videoRow(v))
 	}
-	return table(effectiveWidth(m), " Search ", []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.SearchSelected,
+	return table(effectiveWidth(m), visibleRowBudget(m), " Search ", []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.SearchSelected,
 		"No search results.")
 }
 
@@ -376,14 +419,14 @@ func searchBody(m Model) string {
 // list. The loading state renders an empty table with a hint.
 func exploreBody(m Model) string {
 	if m.Mode == ModeExploreLoading {
-		return table(effectiveWidth(m), " Explore ", []string{"Title", "Duration", "Views"}, nil, []int{64, 16, 20}, 0,
+		return table(effectiveWidth(m), visibleRowBudget(m), " Explore ", []string{"Title", "Duration", "Views"}, nil, []int{64, 16, 20}, 0,
 			"Loading YouTube recommendations…")
 	}
 	rows := make([][]string, 0, len(m.ExploreVideos))
 	for _, v := range m.ExploreVideos {
 		rows = append(rows, videoRow(v))
 	}
-	return table(effectiveWidth(m), " Explore ", []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.ExploreSelected,
+	return table(effectiveWidth(m), visibleRowBudget(m), " Explore ", []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.ExploreSelected,
 		"No recommendations.")
 }
 
@@ -399,7 +442,7 @@ func queueBody(m Model) string {
 		}
 		rows = append(rows, []string{strconv.Itoa(i + 1), q.Title, source})
 	}
-	return table(effectiveWidth(m), " Queue ", []string{"#", "Title", "Source"}, rows, []int{5, 75, 20}, m.QueueSelected,
+	return table(effectiveWidth(m), visibleRowBudget(m), " Queue ", []string{"#", "Title", "Source"}, rows, []int{5, 75, 20}, m.QueueSelected,
 		"Queue is empty. Press \"e\" on a video to enqueue it.")
 }
 
@@ -411,7 +454,7 @@ func historyBody(m Model) string {
 	for _, h := range m.History {
 		rows = append(rows, []string{h.Title, h.PlayedAt.Format("2006-01-02 15:04")})
 	}
-	return table(effectiveWidth(m), " History ", []string{"Title", "Played"}, rows, []int{75, 25}, m.HistorySelected,
+	return table(effectiveWidth(m), visibleRowBudget(m), " History ", []string{"Title", "Played"}, rows, []int{75, 25}, m.HistorySelected,
 		"No watch history yet. Plays land here automatically.")
 }
 
@@ -474,7 +517,7 @@ func helpBody() string {
 // column. Cells are padded to their column's width (long cells are truncated
 // with an ellipsis) so columns stay aligned whatever the content. An empty
 // list renders the empty message centered in yellow inside the same border.
-func table(width int, title string, headers []string, rows [][]string, widths []int, selected int, empty string) string {
+func table(width int, maxRows int, title string, headers []string, rows [][]string, widths []int, selected int, empty string) string {
 	inner := width - 4 // two border columns plus two padding columns
 	if inner < 10 {
 		inner = 10
@@ -497,6 +540,25 @@ func table(width int, title string, headers []string, rows [][]string, widths []
 	}
 	if selected >= len(rows) {
 		selected = len(rows) - 1
+	}
+
+	// Window the rows to what fits: the list scrolls so the selected row stays
+	// on screen, like ratatui's TableState. The title carries the visible range
+	// so a clipped list is never mistaken for the whole list.
+	total := len(rows)
+	if maxRows > 0 && total > maxRows {
+		start := 0
+		if selected >= maxRows {
+			start = selected - maxRows + 1
+		}
+		if start > total-maxRows {
+			start = total - maxRows
+		}
+		rows = rows[start : start+maxRows]
+		selected -= start
+		if title != "" {
+			title = fmt.Sprintf("%s (%d-%d of %d) ", strings.TrimSpace(title), start+1, start+maxRows, total)
+		}
 	}
 
 	var lines []string

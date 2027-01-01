@@ -2,6 +2,7 @@ package tui
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1095,5 +1096,69 @@ func TestTailTo(t *testing.T) {
 	}
 	if got := runewidth.StringWidth(tailTo("abcdefghij", 4)); got != 4 {
 		t.Errorf("tailTo result width = %d, want 4", got)
+	}
+}
+
+// --- viewport scrolling --------------------------------------------------------------
+
+func TestViewLongListWindowsToTerminalHeight(t *testing.T) {
+	var rows []store.Bookmark
+	for i := 1; i <= 100; i++ {
+		rows = append(rows, store.Bookmark{Title: "Item " + strconv.Itoa(i), Channel: "Ch"})
+	}
+	m := Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Height: 24, Bookmarks: rows, Selected: 0}
+	out := View(m)
+	lines := strings.Split(out, "\n")
+	if len(lines) > 24 {
+		t.Errorf("100-row list rendered %d lines at Height 24; must fit the terminal", len(lines))
+	}
+	if !strings.Contains(out, "of 100") {
+		t.Errorf("windowed title missing the range indicator:\n%s", out)
+	}
+	if !strings.Contains(out, "▶ Item 1 ") {
+		t.Errorf("selected row not visible at top:\n%s", out)
+	}
+	if strings.Contains(out, "Item 100") {
+		t.Errorf("off-window row rendered:\n%s", out)
+	}
+}
+
+func TestViewLongListScrollsToSelectedRow(t *testing.T) {
+	var rows []store.Bookmark
+	for i := 1; i <= 100; i++ {
+		rows = append(rows, store.Bookmark{Title: "Item " + strconv.Itoa(i), Channel: "Ch"})
+	}
+	m := Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Height: 24, Bookmarks: rows, Selected: 99}
+	out := View(m)
+	lines := strings.Split(out, "\n")
+	if len(lines) > 24 {
+		t.Errorf("rendered %d lines at Height 24; must fit", len(lines))
+	}
+	if !strings.Contains(out, "▶ Item 100 ") {
+		t.Errorf("selected row 100 not scrolled into view:\n%s", out)
+	}
+	if !strings.Contains(out, "(90-100 of 100)") {
+		t.Errorf("window range not shown:\n%s", out)
+	}
+	if strings.Contains(out, "Item 1 ") {
+		t.Errorf("top row still rendered when scrolled to the end:\n%s", out)
+	}
+}
+
+func TestViewLongListScrollFollowsKeys(t *testing.T) {
+	var rows []store.Bookmark
+	for i := 1; i <= 100; i++ {
+		rows = append(rows, store.Bookmark{Title: "Item " + strconv.Itoa(i), Channel: "Ch"})
+	}
+	m := Model{Mode: ModeList, View: ViewBookmarks, Width: 80, Height: 24, Bookmarks: rows}
+	for i := 0; i < 50; i++ {
+		m, _ = m.Update(key("j"))
+	}
+	out := View(m)
+	if !strings.Contains(out, "▶ Item 51 ") {
+		t.Errorf("after 50 j presses the selected row is not visible:\n%s", out)
+	}
+	if len(strings.Split(out, "\n")) > 24 {
+		t.Errorf("view grew past Height 24 after scrolling")
 	}
 }
