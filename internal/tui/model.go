@@ -209,6 +209,9 @@ type HistoryStore interface {
 type ChannelSource interface {
 	ListVideos(ctx context.Context, channelURL string, tab source.Tab) ([]source.Video, error)
 	ListPlaylists(ctx context.Context, channelURL string) ([]source.PlaylistContainer, error)
+	// Name resolves a channel's display name (the add-subscription flow stores
+	// it alongside the canonical URL).
+	Name(ctx context.Context, channelURL string) (string, error)
 }
 
 type SearchSource interface {
@@ -221,6 +224,9 @@ type ExploreSource interface {
 
 type YouTubePlaylistSource interface {
 	ListVideos(ctx context.Context, playlistURL string) ([]source.Video, error)
+	// Metadata resolves a playlist's title and channel (the add-playlist flow
+	// stores them alongside the canonical URL).
+	Metadata(ctx context.Context, playlistURL string) (source.PlaylistMetadata, error)
 }
 
 type LocalFilesSource interface {

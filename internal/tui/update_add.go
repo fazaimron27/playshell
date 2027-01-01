@@ -1,9 +1,14 @@
 package tui
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/fazaimron27/playshell/internal/youtube"
 )
 
 // This file is the add overlay: the two ways a row enters the database, typed
@@ -85,7 +90,9 @@ func (m Model) commitBookmarkResult(msg bookmarkResult) (Model, tea.Cmd) {
 // --- adding a bookmark, subscription, playlist, or local ----------------------------
 
 // startAdd spawns the add for the active view and takes over the screen with
-// the fetching mode (playmark's AddActions.start_add/2).
+// the fetching mode (playmark's AddActions.start_add/2). The spawned task
+// mirrors playmark's context modules: each view validates/canonicalizes the
+// input, resolves metadata where the record stores it, and only then writes.
 func startAdd(m Model, value string) (Model, tea.Cmd) {
 	ref := newRef()
 	m.AddRequestRef = ref
@@ -96,13 +103,13 @@ func startAdd(m Model, value string) (Model, tea.Cmd) {
 		var err error
 		switch m.View {
 		case ViewBookmarks:
-			_, err = m.Deps.Bookmarks.Add(value, value, "")
+			err = addBookmarkRow(m.Deps, value)
 		case ViewSubscriptions:
-			_, err = m.Deps.Subscriptions.Add(value, "")
+			err = addSubscriptionRow(m.Deps, value)
 		case ViewPlaylists:
-			_, err = m.Deps.Playlists.Add(value, value, "")
+			err = addPlaylistRow(m.Deps, value)
 		case ViewLocals:
-			_, err = m.Deps.Locals.Add(value, filepath.Base(value))
+			err = addLocalRow(m.Deps, value)
 		}
 		return addResult{Err: err}
 	})
@@ -118,6 +125,103 @@ func startAdd(m Model, value string) (Model, tea.Cmd) {
 	}
 	m.Status = &status
 	return m, tea.Batch(cmd, armStatus(status))
+}
+
+// addBookmarkRow mirrors Playmark.Bookmarks.add_bookmark/1: trim, validate the
+// URL as a YouTube video URL before any network call, fetch oEmbed metadata
+// (title and channel), then insert.
+func addBookmarkRow(deps Deps, raw string) error {
+	url := strings.TrimSpace(raw)
+	if err := youtube.Validate(url); err != nil {
+		return err
+	}
+	title, channel, err := deps.Metadata.Fetch(contextOf(), url)
+	if err != nil {
+		return err
+	}
+	_, err = deps.Bookmarks.Add(url, title, channel)
+	return err
+}
+
+// addSubscriptionRow mirrors Playmark.Subscriptions.add_subscription/1: trim,
+// canonicalize the channel URL, validate it, resolve the channel name, then
+// insert.
+func addSubscriptionRow(deps Deps, raw string) error {
+	url, err := youtube.CanonicalChannelURL(strings.TrimSpace(raw))
+	if err != nil {
+		return err
+	}
+	if err := youtube.Validate(url); err != nil {
+		return err
+	}
+	name, err := deps.Channel.Name(contextOf(), url)
+	if err != nil {
+		return err
+	}
+	_, err = deps.Subscriptions.Add(url, name)
+	return err
+}
+
+// addPlaylistRow mirrors Playmark.Playlists.add_playlist/1: canonicalize the
+// playlist URL (requires list=), validate it, resolve the playlist title and
+// channel, then insert.
+func addPlaylistRow(deps Deps, raw string) error {
+	url, err := youtube.CanonicalPlaylistURL(strings.TrimSpace(raw))
+	if err != nil {
+		return err
+	}
+	if err := youtube.Validate(url); err != nil {
+		return err
+	}
+	meta, err := deps.YouTubePlaylist.Metadata(contextOf(), url)
+	if err != nil {
+		return err
+	}
+	_, err = deps.Playlists.Add(url, meta.Title, meta.Channel)
+	return err
+}
+
+// addLocalRow mirrors Playmark.Locals.add_local/1: trim, expand the path,
+// confirm it is a directory on disk, then register the expanded path with its
+// basename as the name.
+func addLocalRow(deps Deps, raw string) error {
+	path, err := expandPath(strings.TrimSpace(raw))
+	if err != nil {
+		return err
+	}
+	if err := requireDirectory(path, os.Stat); err != nil {
+		return err
+	}
+	_, err = deps.Locals.Add(path, filepath.Base(path))
+	return err
+}
+
+// expandPath mirrors Elixir's Path.expand/1: a leading "~" is replaced with
+// the user's home directory and the result is cleaned. Any other path is
+// cleaned as-is.
+func expandPath(path string) (string, error) {
+	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, "~"+string(filepath.Separator)) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		if path == "~" {
+			return filepath.Clean(home), nil
+		}
+		return filepath.Clean(filepath.Join(home, path[2:])), nil
+	}
+	return filepath.Clean(path), nil
+}
+
+// requireDirectory reports "not a directory: <path>" unless path names an
+// existing directory. stat is injected so tests can exercise it without disk
+// state (and so the check stays one place).
+func requireDirectory(path string, stat func(string) (os.FileInfo, error)) error {
+	info, err := stat(path)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("not a directory: %s", path)
+	}
+	return nil
 }
 
 // commitAddResult folds an add from the input field: the view decides which

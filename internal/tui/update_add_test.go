@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -98,6 +100,11 @@ func TestAddDispatchPerView(t *testing.T) {
 			deps.Locals = &recordingLocalStore{}
 			m := browseModel(t, deps)
 			m.View = tc.view
+			input := tc.input
+			if tc.view == ViewLocals {
+				// A local add now requires an existing directory on disk.
+				input = t.TempDir()
+			}
 			// A non-zero cursor proves the success commit resets it to 0.
 			m.Selected = 3
 
@@ -105,7 +112,7 @@ func TestAddDispatchPerView(t *testing.T) {
 			if m.Mode != ModeInput {
 				t.Fatalf("Mode after a = %v, want ModeInput", m.Mode)
 			}
-			m = pressRunes(t, m, tc.input)
+			m = pressRunes(t, m, input)
 			m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 			if m.Mode != ModeFetching {
 				t.Fatalf("Mode = %v, want ModeFetching while the add runs", m.Mode)
@@ -293,5 +300,221 @@ func TestBookmarkSeenFromLocalListingNothing(t *testing.T) {
 	}
 	if m.Mode != ModeVideos {
 		t.Errorf("Mode = %v, want ModeVideos", m.Mode)
+	}
+}
+
+// --- validation, canonicalization, and metadata resolution ------------------------
+
+func TestAddBookmarkFetchesMetadataAndStoresIt(t *testing.T) {
+	bm := &recordingBookmarkStore{}
+	deps := smokeDeps()
+	deps.Bookmarks = bm
+	deps.Metadata = fakeMetadata{title: "Original Title", author: "Go Channel"}
+	m := browseModel(t, deps)
+	m.View = ViewBookmarks
+
+	m, _ = m.Update(key("a"))
+	m = pressRunes(t, m, "  https://youtu.be/abc123  ")
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	msg := runCmd(t, cmd).(addResult)
+	if msg.Err != nil {
+		t.Fatalf("add result err = %v, want nil", msg.Err)
+	}
+	if len(bm.added) != 1 {
+		t.Fatalf("store adds = %+v, want one", bm.added)
+	}
+	got := bm.added[0]
+	if got.URL != "https://youtu.be/abc123" {
+		t.Errorf("stored URL = %q, want trimmed URL", got.URL)
+	}
+	if got.Title != "Original Title" || got.Channel != "Go Channel" {
+		t.Errorf("stored title/channel = %q/%q, want oEmbed values", got.Title, got.Channel)
+	}
+}
+
+func TestAddBookmarkRejectsNonYouTubeURLWithoutWriting(t *testing.T) {
+	bm := &recordingBookmarkStore{}
+	deps := smokeDeps()
+	deps.Bookmarks = bm
+	deps.Metadata = forbidMetadata{t: t}
+	m := browseModel(t, deps)
+	m.View = ViewBookmarks
+
+	m, _ = m.Update(key("a"))
+	m = pressRunes(t, m, "https://example.com/not-youtube")
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	msg := runCmd(t, cmd).(addResult)
+	if msg.Err == nil {
+		t.Fatal("add result err = nil, want a validation error")
+	}
+	if len(bm.added) != 0 {
+		t.Errorf("store adds = %+v, want none", bm.added)
+	}
+	m, _ = m.Update(msg)
+	if m.Mode != ModeInput {
+		t.Errorf("Mode = %v, want ModeInput restored on failure", m.Mode)
+	}
+	if m.Status == nil || !strings.Contains(*m.Status, "not a YouTube URL") {
+		t.Errorf("Status = %v, want the validation message", m.Status)
+	}
+}
+
+func TestAddSubscriptionCanonicalizesAndResolvesName(t *testing.T) {
+	sub := &recordingSubscriptionStore{}
+	ch := &recordingChannel{name: "Go Channel"}
+	deps := smokeDeps()
+	deps.Subscriptions = sub
+	deps.Channel = ch
+	m := browseModel(t, deps)
+	m.View = ViewSubscriptions
+
+	m, _ = m.Update(key("a"))
+	m = pressRunes(t, m, "https://www.youtube.com/channel/UCabc/videos")
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	msg := runCmd(t, cmd).(addResult)
+	if msg.Err != nil {
+		t.Fatalf("add result err = %v, want nil", msg.Err)
+	}
+	if sub.lastURL != "https://www.youtube.com/channel/UCabc" {
+		t.Errorf("stored URL = %q, want canonical channel URL", sub.lastURL)
+	}
+	if sub.lastName != "Go Channel" {
+		t.Errorf("stored name = %q, want resolved channel name", sub.lastName)
+	}
+}
+
+func TestAddSubscriptionRejectsNonYouTubeURL(t *testing.T) {
+	sub := &recordingSubscriptionStore{}
+	deps := smokeDeps()
+	deps.Subscriptions = sub
+	m := browseModel(t, deps)
+	m.View = ViewSubscriptions
+
+	m, _ = m.Update(key("a"))
+	m = pressRunes(t, m, "https://example.com/not-youtube")
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	msg := runCmd(t, cmd).(addResult)
+	if msg.Err == nil {
+		t.Fatal("add result err = nil, want a validation error")
+	}
+	if sub.lastURL != "" {
+		t.Errorf("store add called with URL %q, want no write", sub.lastURL)
+	}
+}
+
+func TestAddPlaylistCanonicalizesAndResolvesMetadata(t *testing.T) {
+	pl := &recordingPlaylistStore{}
+	yt := &recordingYouTubePlaylist{metadata: source.PlaylistMetadata{Title: "Go Guides", Channel: "Go Channel"}}
+	deps := smokeDeps()
+	deps.Playlists = pl
+	deps.YouTubePlaylist = yt
+	m := browseModel(t, deps)
+	m.View = ViewPlaylists
+
+	// A watch link carrying list= canonicalizes to the canonical playlist URL.
+	m, _ = m.Update(key("a"))
+	m = pressRunes(t, m, "https://www.youtube.com/watch?v=abc&list=PL123")
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	msg := runCmd(t, cmd).(addResult)
+	if msg.Err != nil {
+		t.Fatalf("add result err = %v, want nil", msg.Err)
+	}
+	if pl.lastURL != "https://www.youtube.com/playlist?list=PL123" {
+		t.Errorf("stored URL = %q, want canonical playlist URL", pl.lastURL)
+	}
+	if pl.lastTitle != "Go Guides" || pl.lastChannel != "Go Channel" {
+		t.Errorf("stored title/channel = %q/%q, want resolved metadata", pl.lastTitle, pl.lastChannel)
+	}
+}
+
+func TestAddPlaylistRejectsURLWithoutList(t *testing.T) {
+	pl := &recordingPlaylistStore{}
+	deps := smokeDeps()
+	deps.Playlists = pl
+	m := browseModel(t, deps)
+	m.View = ViewPlaylists
+
+	m, _ = m.Update(key("a"))
+	m = pressRunes(t, m, "https://www.youtube.com/watch?v=abc")
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	msg := runCmd(t, cmd).(addResult)
+	if msg.Err == nil {
+		t.Fatal("add result err = nil, want a playlist-URL error")
+	}
+	if pl.lastURL != "" {
+		t.Errorf("store add called with URL %q, want no write", pl.lastURL)
+	}
+}
+
+func TestAddLocalRejectsNonDirectory(t *testing.T) {
+	lo := &recordingLocalStore{}
+	deps := smokeDeps()
+	deps.Locals = lo
+	m := browseModel(t, deps)
+	m.View = ViewLocals
+
+	file := filepath.Join(t.TempDir(), "not-a-dir.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, _ = m.Update(key("a"))
+	m = pressRunes(t, m, file)
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	msg := runCmd(t, cmd).(addResult)
+	if msg.Err == nil {
+		t.Fatal("add result err = nil, want not-a-directory")
+	}
+	if want := "not a directory: " + file; msg.Err.Error() != want {
+		t.Errorf("err = %q, want %q", msg.Err.Error(), want)
+	}
+	if lo.lastPath != "" {
+		t.Errorf("store add called with path %q, want no write", lo.lastPath)
+	}
+}
+
+func TestAddLocalStoresExpandedPathAndBasename(t *testing.T) {
+	lo := &recordingLocalStore{}
+	deps := smokeDeps()
+	deps.Locals = lo
+	m := browseModel(t, deps)
+	m.View = ViewLocals
+
+	dir := t.TempDir()
+	m, _ = m.Update(key("a"))
+	m = pressRunes(t, m, dir+"/")
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	msg := runCmd(t, cmd).(addResult)
+	if msg.Err != nil {
+		t.Fatalf("add result err = %v, want nil", msg.Err)
+	}
+	if lo.lastPath != dir {
+		t.Errorf("stored path = %q, want cleaned %q", lo.lastPath, dir)
+	}
+	if lo.lastName != filepath.Base(dir) {
+		t.Errorf("stored name = %q, want basename %q", lo.lastName, filepath.Base(dir))
+	}
+}
+
+func TestExpandPathTilde(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("no home dir: %v", err)
+	}
+	got, err := expandPath("~/Videos/../Videos")
+	if err != nil {
+		t.Fatalf("expandPath: %v", err)
+	}
+	if want := filepath.Join(home, "Videos"); got != want {
+		t.Errorf("expandPath = %q, want %q", got, want)
+	}
+	got, err = expandPath("~")
+	if err != nil {
+		t.Fatalf("expandPath: %v", err)
+	}
+	if got != home {
+		t.Errorf("expandPath(~) = %q, want %q", got, home)
+	}
+	if got, err := expandPath("/a/./b"); err != nil || got != "/a/b" {
+		t.Errorf("expandPath(/a/./b) = %q, %v; want /a/b, nil", got, err)
 	}
 }

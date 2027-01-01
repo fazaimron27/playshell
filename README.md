@@ -133,8 +133,9 @@ move by a fixed step.
 Bookmarks view:
 
 - `j` / `k` (or arrow keys) — move the selection
-- `a` — add a bookmark: type/paste a YouTube URL and press `Enter`; it is saved
-  with the URL as its title (no metadata is fetched on this path), `Esc` cancels
+- `a` — add a bookmark: type/paste a YouTube URL and press `Enter`; the URL is
+  validated and its title/channel fetched via oEmbed before it is saved, `Esc`
+  cancels
 - `d` — delete the selected bookmark (`y` confirms, any other key cancels)
 - `Enter` — play the selected video in the configured player
 - `/` — filter the list (see [Filtering](#filtering))
@@ -146,8 +147,9 @@ Playlists tabs live. Channel contents are fetched fresh with
 `yt-dlp --flat-playlist` and never stored, so they stay current.
 
 - `a` — add a subscription: paste a channel URL (e.g.
-  `https://www.youtube.com/@handle`) and press `Enter`; it is stored as entered
-  (the URL is not validated or canonicalized, and no channel name is resolved)
+  `https://www.youtube.com/@handle`) and press `Enter`; the URL is validated and
+  canonicalized (a trailing `/videos` etc. is stripped) and the channel name is
+  resolved before it is saved
 - `d` — unsubscribe from the selected channel (`y` confirms, any other key cancels)
 - `Enter` — open the channel and list its latest videos
 - `/` — filter the list (see [Filtering](#filtering))
@@ -202,8 +204,8 @@ Playlists view: save a YouTube playlist and browse its current videos. Only the
 URL, title, and channel are stored; entries are fetched live with
 `yt-dlp --flat-playlist` whenever the playlist is opened.
 
-- `a` — add a playlist URL; it is stored as entered with the URL as its title
-  (no metadata is fetched and the URL is not canonicalized on this path)
+- `a` — add a playlist URL; it is canonicalized (requires a `list=` parameter),
+  validated, and its title/channel resolved before it is saved
 - `d` — remove the selected saved playlist (`y` confirms)
 - `Enter` — fetch and open up to `playlist_limit` current, available videos in
   playlist order
@@ -223,9 +225,9 @@ Registrations remain saved when a directory or removable drive is disconnected;
 opening it then reports that it is offline or unavailable, and it can be opened
 again after the same path returns.
 
-- `a` — register a directory: type a path (e.g. `/home/you/Videos`) and press
-  `Enter`; the path is stored as entered under its basename (no existence check
-  and no `~` expansion)
+- `a` — register a directory: type a path (e.g. `/home/you/Videos` or `~/Videos`)
+  and press `Enter`; the path is expanded and must be an existing directory, and
+  it is stored under its basename
 - `d` — remove the selected directory (`y` confirms, any other key cancels)
 - `Enter` — open the directory and list its child folders and media files
 - `/` — filter the list (see [Filtering](#filtering))
@@ -278,6 +280,12 @@ From there:
   this needs a control connection, so `ffplay` reports that it can't be stopped.
 - `q` quits as usual, stopping the player on the way out and saving your position
   first. It doesn't ask — `X` is the key for stopping without leaving.
+
+`X` and the stop-before-quit form of `q` are intercepted only in the browse
+modes (a list, videos, channel playlists, Search results, Explore, Queue,
+History, Help). While a text field (add input, filter, search filter, channel
+playlists filter) has focus, `q`/`X` type into the field instead, exactly as
+playmark does.
 
 When the video ends on its own it leaves you where you are — playback is a
 background activity, so finishing never moves the cursor or closes an overlay you
@@ -332,8 +340,7 @@ a video is playing. In the queue manager:
 - `Esc` — close the manager, back to where you opened it from
 - `q` — close the manager, back to where you opened it from (it does not quit
   the app; with a player running, the global `q` interception stops the player
-  and quits instead). NOTE: the footer still hints `q: quit` for the modal while
-  the handler actually closes it.
+  and quits instead).
 
 Once playback starts from the queue, it auto-advances: each completed item is
 dropped and the next one starts automatically — one player at a time, never two

@@ -704,6 +704,8 @@ func footerContent(m Model) (string, lipgloss.Style) {
 // row, naming the next view Tab cycles to.
 func browseFooter(v BaseView) string {
 	actions, next := "j/k | a: add | d: del | Enter: play | e: queue | n: play next | /: filter", "Subscriptions"
+	// e/n enqueue only from bookmarks; the other base lists are containers
+	// (subscribed channel, saved playlist, registered directory), not videos.
 	switch v {
 	case ViewSubscriptions:
 		actions, next = "j/k | a: add | d: del | Enter: open | /: filter", "Playlists"

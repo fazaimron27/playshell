@@ -48,6 +48,8 @@ type recordingSubscriptionStore struct {
 	addErr    error
 	deleteErr error
 	deleted   []int64
+	lastURL   string
+	lastName  string
 }
 
 func (f *recordingSubscriptionStore) List() ([]store.Subscription, error) {
@@ -57,6 +59,8 @@ func (f *recordingSubscriptionStore) Add(url, name string) (store.Subscription, 
 	if f.addErr != nil {
 		return store.Subscription{}, f.addErr
 	}
+	f.lastURL = url
+	f.lastName = name
 	return store.Subscription{ID: 2, URL: url, Name: name}, nil
 }
 func (f *recordingSubscriptionStore) Delete(id int64) error {
@@ -65,9 +69,12 @@ func (f *recordingSubscriptionStore) Delete(id int64) error {
 }
 
 type recordingPlaylistStore struct {
-	addErr    error
-	deleteErr error
-	deleted   []int64
+	addErr      error
+	deleteErr   error
+	deleted     []int64
+	lastURL     string
+	lastTitle   string
+	lastChannel string
 }
 
 func (f *recordingPlaylistStore) List() ([]store.Playlist, error) {
@@ -77,6 +84,9 @@ func (f *recordingPlaylistStore) Add(url, title, channel string) (store.Playlist
 	if f.addErr != nil {
 		return store.Playlist{}, f.addErr
 	}
+	f.lastURL = url
+	f.lastTitle = title
+	f.lastChannel = channel
 	return store.Playlist{ID: 2, URL: url, Title: title, Channel: channel}, nil
 }
 func (f *recordingPlaylistStore) Delete(id int64) error {
@@ -88,6 +98,8 @@ type recordingLocalStore struct {
 	addErr    error
 	deleteErr error
 	deleted   []int64
+	lastPath  string
+	lastName  string
 }
 
 func (f *recordingLocalStore) List() ([]store.Local, error) {
@@ -97,6 +109,8 @@ func (f *recordingLocalStore) Add(path, name string) (store.Local, error) {
 	if f.addErr != nil {
 		return store.Local{}, f.addErr
 	}
+	f.lastPath = path
+	f.lastName = name
 	return store.Local{ID: 2, Path: path, Name: name}, nil
 }
 func (f *recordingLocalStore) Delete(id int64) error {
@@ -124,6 +138,8 @@ type recordingChannel struct {
 	playlists    []source.PlaylistContainer
 	listErr      error
 	playlistsErr error
+	name         string
+	nameErr      error
 	lastTab      source.Tab
 }
 
@@ -134,14 +150,34 @@ func (f *recordingChannel) ListVideos(ctx context.Context, channelURL string, ta
 func (f *recordingChannel) ListPlaylists(ctx context.Context, channelURL string) ([]source.PlaylistContainer, error) {
 	return f.playlists, f.playlistsErr
 }
+func (f *recordingChannel) Name(ctx context.Context, channelURL string) (string, error) {
+	if f.nameErr != nil {
+		return "", f.nameErr
+	}
+	if f.name == "" {
+		return "Resolved Channel", nil
+	}
+	return f.name, nil
+}
 
 type recordingYouTubePlaylist struct {
-	videos  []source.Video
-	listErr error
+	videos   []source.Video
+	listErr  error
+	metadata source.PlaylistMetadata
+	metaErr  error
 }
 
 func (f *recordingYouTubePlaylist) ListVideos(ctx context.Context, playlistURL string) ([]source.Video, error) {
 	return f.videos, f.listErr
+}
+func (f *recordingYouTubePlaylist) Metadata(ctx context.Context, playlistURL string) (source.PlaylistMetadata, error) {
+	if f.metaErr != nil {
+		return source.PlaylistMetadata{}, f.metaErr
+	}
+	if f.metadata == (source.PlaylistMetadata{}) {
+		return source.PlaylistMetadata{Title: "Resolved Playlist", Channel: "Resolved Channel"}, nil
+	}
+	return f.metadata, nil
 }
 
 type fakeMetadata struct {
@@ -203,6 +239,15 @@ func browseModel(t *testing.T, deps Deps) Model {
 	}
 	if deps.History == nil {
 		deps.History = fakeHistoryStore{}
+	}
+	if deps.Channel == nil {
+		deps.Channel = &recordingChannel{}
+	}
+	if deps.YouTubePlaylist == nil {
+		deps.YouTubePlaylist = &recordingYouTubePlaylist{}
+	}
+	if deps.Metadata == nil {
+		deps.Metadata = fakeMetadata{}
 	}
 	m, _ := Init(deps)
 	return m
@@ -599,8 +644,9 @@ func TestKeyASubmitLocal(t *testing.T) {
 	m := browseModel(t, Deps{Locals: lo})
 	m.View = ViewLocals
 
+	dir := t.TempDir()
 	m, _ = m.Update(key("a"))
-	m = pressRunes(t, m, "/other/media")
+	m = pressRunes(t, m, dir)
 	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 
 	if m.Mode != ModeFetching {
