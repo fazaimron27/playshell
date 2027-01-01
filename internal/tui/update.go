@@ -89,7 +89,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		// as `q` does.
 		if msg.Type == tea.KeyCtrlC {
 			if m.Playing != nil {
-				m, _ = stopPlayer(m)
+				return stopPlayer(m)
 			}
 			return m, tea.Quit
 		}
@@ -122,6 +122,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return foldProgress(m, msg)
 	case playStatusMsg:
 		return setLoadingStatus(m, msg.Text)
+	case historyLoadedMsg:
+		return commitHistoryLoaded(m, msg)
 	case historyRecordedMsg:
 		return rememberRecorded(m, msg), nil
 	case playResult:
@@ -184,8 +186,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	if msg.Type == tea.KeyRunes && m.Playing != nil && stopMode(m.Mode) {
 		switch string(msg.Runes) {
 		case "q":
-			m, _ = stopPlayer(m)
-			return m, tea.Quit
+			return stopPlayer(m)
 		case "X":
 			return stopPlaying(m)
 		}

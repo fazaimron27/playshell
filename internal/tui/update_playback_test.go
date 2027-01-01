@@ -1230,12 +1230,15 @@ func TestStopPlayerWaitsForCheckpointWrite(t *testing.T) {
 	}
 	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressControl, Control: ControlReady})
 
-	m, _ = stopPlayer(m)
+	m, stopCmd := stopPlayer(m)
 	if m.Playing != nil {
 		t.Errorf("Playing = %+v after stopPlayer, want nil", m.Playing)
 	}
+	if _, ok := runCmd(t, stopCmd).(tea.QuitMsg); !ok {
+		t.Fatal("stopPlayer cmd did not deliver tea.QuitMsg")
+	}
 	if hist.checkpointCount() != 1 {
-		t.Fatalf("checkpoint writes by the time stopPlayer returned = %d, want 1", hist.checkpointCount())
+		t.Fatalf("checkpoint writes by the time stopPlayer's wait finished = %d, want 1", hist.checkpointCount())
 	}
 	pos, dur := hist.lastCheckpoint()
 	if pos == nil || *pos != 42000 || dur == nil || *dur != 300000 {
@@ -1399,7 +1402,7 @@ func TestHistoryRecordedMessageFillsInRealID(t *testing.T) {
 
 	// Open the history modal and remove the top row: Remove must be called
 	// with the real ID, never 0.
-	h, _ := openHistory(m)
+	h := openHistoryLoaded(t, m)
 	h.HistorySelected = 0
 	h, _ = h.Update(key("d"))
 	h, _ = h.Update(key("y"))
@@ -1478,7 +1481,7 @@ func TestQFromHistoryModalWithRunningPlayerStopsAndQuits(t *testing.T) {
 	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressControl, Control: ControlReady})
 	m, _ = m.Update(playProgress{Ref: m.Playing.Ref, Stage: ProgressPlaybackStage, StageName: player.StagePlaying})
 	m.Mode = ModeVideos
-	hm, _ := openHistory(m)
+	hm := openHistoryLoaded(t, m)
 	if hm.Mode != ModeHistory || hm.HistoryReturn != ModeVideos {
 		t.Fatalf("history modal: mode=%v return=%v", hm.Mode, hm.HistoryReturn)
 	}

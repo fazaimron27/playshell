@@ -574,32 +574,37 @@ func stopPlaying(m Model) (Model, tea.Cmd) {
 	return setStatus(m, "Stopping playback…")
 }
 
-// stopPlayer stops the running player, waits briefly for it to finish (and
-// write its checkpoint), and clears Playing (playmark's stop_player/1). Called
-// straight from `q`, with no confirmation: `X` is the key whose job is
-// stopping playback, and a prompt here would duplicate it while offering a
-// choice that isn't real (the player goes down with the VM either way). The
-// wait buys the position, not the choice: the checkpoint is written from the
-// playback task, so returning immediately could let the VM halt before that
-// write lands. The wait is bounded so a player that ignores the quit delays
-// the exit by at most stopPlayerWait instead of hanging it.
+// stopPlayer stops the running player, clears Playing (playmark's
+// stop_player/1), and returns a command that waits briefly for the player to
+// finish (and write its checkpoint) and then quits. Called straight from `q`
+// and Ctrl+C, with no confirmation: `X` is the key whose job is stopping
+// playback, and a prompt here would duplicate it while offering a choice that
+// isn't real (the player goes down with the VM either way). The wait buys the
+// position, not the choice: the checkpoint is written from the playback task,
+// so quitting immediately could let the VM halt before that write lands. The
+// wait is bounded so a player that ignores the quit delays the exit by at
+// most stopPlayerWait instead of hanging it. It runs in the returned command
+// rather than in Update, so a player slow to exit never freezes the UI.
 func stopPlayer(m Model) (Model, tea.Cmd) {
 	if m.Playing == nil {
-		return m, nil
+		return m, tea.Quit
 	}
 	ref := m.Playing.Ref
 	playHandlesMu.Lock()
 	handle, ok := playHandles[ref]
 	playHandlesMu.Unlock()
 	cancelHandle(ref)
-	if ok {
-		select {
-		case <-handle.done:
-		case <-time.After(stopPlayerWait):
-		}
-	}
 	m.Playing = nil
-	return m, nil
+	wait := func() tea.Msg {
+		if ok {
+			select {
+			case <-handle.done:
+			case <-time.After(stopPlayerWait):
+			}
+		}
+		return tea.QuitMsg{}
+	}
+	return m, wait
 }
 
 // cancelHandle cancels a play's context, which makes Control's monitor loop

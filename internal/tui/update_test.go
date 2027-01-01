@@ -249,7 +249,10 @@ func browseModel(t *testing.T, deps Deps) Model {
 	if deps.Metadata == nil {
 		deps.Metadata = fakeMetadata{}
 	}
-	m, _ := Init(deps)
+	m, cmd := Init(deps)
+	if cmd != nil {
+		m, _ = m.Update(cmd())
+	}
 	return m
 }
 
@@ -277,6 +280,18 @@ func pressRunes(t *testing.T, m Model, s string) Model {
 // guarantee (Batch runs concurrently), so element 0 is not a safe pick. When
 // several commands deliver messages, the first scan hit wins; tests pin one
 // expected type, so the scan is deterministic for what they assert.
+// openHistoryLoaded runs openHistory and feeds its async load result back, so
+// a test sees the modal with its list filled the way the old inline read left
+// it. The load itself is spawned; this just drains it synchronously.
+func openHistoryLoaded(t *testing.T, m Model) Model {
+	t.Helper()
+	h, cmd := openHistory(m)
+	if cmd != nil {
+		h, _ = h.Update(cmd())
+	}
+	return h
+}
+
 func runCmd(t *testing.T, cmd tea.Cmd) tea.Msg {
 	t.Helper()
 	if cmd == nil {

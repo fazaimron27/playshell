@@ -13,6 +13,7 @@ import (
 
 	"github.com/fazaimron27/playshell/internal/player"
 	"github.com/fazaimron27/playshell/internal/source"
+	"github.com/fazaimron27/playshell/internal/store"
 )
 
 // This file is the render half of the TUI: View(m) is a pure state -> string
@@ -105,19 +106,13 @@ func lineCount(s string) int {
 }
 
 // visibleRowBudget is how many table rows fit on screen once the header,
-// footer, an open input row and the now-playing strip are accounted for. The
-// table block itself costs 4 lines of chrome (top border, title, header row,
-// bottom border) plus one row of breathing room. Mirrors ratatui's TableState
-// scrolling: the list window follows the cursor instead of overflowing the
-// terminal.
-func visibleRowBudget(m Model) int {
-	used := lineCount(header(m)) + lineCount(footer(m))
-	if row := inputRow(m); row != "" {
-		used += lineCount(row)
-	}
-	if m.Playing != nil && m.Mode != ModePlaying {
-		used++ // the one-row now-playing strip
-	}
+// footer, an open input row and the now-playing strip are accounted for. used
+// is the line count of those already-rendered parts, so a frame renders each
+// of them once. The table block itself costs 4 lines of chrome (top border,
+// title, header row, bottom border) plus one row of breathing room. Mirrors
+// ratatui's TableState scrolling: the list window follows the cursor instead
+// of overflowing the terminal.
+func visibleRowBudget(m Model, used int) int {
 	const chrome = 4
 	budget := effectiveHeight(m) - used - chrome - 1
 	if budget < 1 {
@@ -136,14 +131,24 @@ func visibleRowBudget(m Model) int {
 // timer from its subscriptions/1 reconciliation), so it belongs to Update's
 // side of the boundary, not to rendering.
 func View(m Model) string {
-	parts := []string{header(m), body(m)}
-	if row := inputRow(m); row != "" {
+	head := header(m)
+	row := inputRow(m)
+	foot := footer(m)
+	used := lineCount(head) + lineCount(foot)
+	if row != "" {
+		used += lineCount(row)
+	}
+	if m.Playing != nil && m.Mode != ModePlaying {
+		used++ // the one-row now-playing strip
+	}
+	parts := []string{head, body(m, visibleRowBudget(m, used))}
+	if row != "" {
 		parts = append(parts, row)
 	}
 	if m.Playing != nil && m.Mode != ModePlaying {
 		parts = append(parts, nowPlayingStrip(m))
 	}
-	parts = append(parts, footer(m))
+	parts = append(parts, foot)
 	return strings.Join(parts, "\n")
 }
 
@@ -274,7 +279,7 @@ func showingVideos(m Model) bool {
 // body renders the active mode's content. A confirmation re-dispatches on the
 // mode it will return to — the page it was staged from stays on screen with
 // the prompt in the footer, mirroring playmark's body/1.
-func body(m Model) string {
+func body(m Model, budget int) string {
 	page := m
 	// A resume decision is an overlay over the exact page that requested the
 	// play: render that page while the footer carries the prompt (playmark's
@@ -290,23 +295,23 @@ func body(m Model) string {
 	case page.Mode == ModePlaying:
 		return nowPlayingPanel(page)
 	case showingVideos(page):
-		return videosBody(page)
+		return videosBody(page, budget)
 	case isSearchMode(page.Mode):
-		return searchBody(page)
+		return searchBody(page, budget)
 	case page.Mode == ModeExplore || page.Mode == ModeExploreLoading:
-		return exploreBody(page)
+		return exploreBody(page, budget)
 	case page.Mode == ModeQueueManage:
-		return queueBody(page)
+		return queueBody(page, budget)
 	case page.Mode == ModeHistory:
-		return historyBody(page)
+		return historyBody(page, budget)
 	case page.Mode == ModeHelp:
 		return helpBody()
 	case page.Mode == ModeChannelPlaylistsLoading:
 		return channelPlaylistsLoadingBody(page)
 	case page.Mode == ModeChannelPlaylists || page.Mode == ModeChannelPlaylistsFilter:
-		return channelPlaylistsBody(page)
+		return channelPlaylistsBody(page, budget)
 	default:
-		return baseBody(page)
+		return baseBody(page, budget)
 	}
 }
 
@@ -343,12 +348,8 @@ func paragraphBox(m Model, title, text string, style lipgloss.Style) string {
 // channelPlaylistsBody renders the channel's non-playable playlist containers,
 // narrowed by the container level's own filter term and marked with its own
 // cursor — mirroring playmark's channel_playlists_body/1 (one Playlist column).
-func channelPlaylistsBody(m Model) string {
+func channelPlaylistsBody(m Model, budget int) string {
 	playlists := visibleChannelPlaylists(m)
-	rows := make([][]string, 0, len(playlists))
-	for _, c := range playlists {
-		rows = append(rows, []string{c.Title})
-	}
 	title := " Playlists "
 	if m.ChannelPlaylistFilter != "" {
 		title = fmt.Sprintf(`Playlists — "%s" (%d/%d)`, m.ChannelPlaylistFilter, len(playlists), len(m.ChannelPlaylists))
@@ -357,7 +358,8 @@ func channelPlaylistsBody(m Model) string {
 	if m.ChannelPlaylistFilter != "" {
 		empty = `No matches for "` + m.ChannelPlaylistFilter + `".`
 	}
-	return table(effectiveWidth(m), visibleRowBudget(m), title, []string{"Playlist"}, rows, []int{100}, m.ChannelPlaylistSelected, empty)
+	return tableFor(m, budget, playlists, m.ChannelPlaylistSelected, title, []string{"Playlist"}, []int{100}, empty,
+		func(c source.PlaylistContainer) []string { return []string{c.Title} })
 }
 
 // baseBody renders the four base lists, each narrowed by the active filter
@@ -365,44 +367,32 @@ func channelPlaylistsBody(m Model) string {
 // (visibleListWith / playmark's Filter.visible). Columns mirror playmark's
 // body/1: bookmarks Title/Channel, subscriptions Channel/URL, playlists
 // Playlist/Channel, locals Name/Directory.
-func baseBody(m Model) string {
+func baseBody(m Model, budget int) string {
 	switch m.View {
 	case ViewBookmarks:
 		bookmarks := narrow(m.Bookmarks, m.Filter, bookmarkFields())
-		rows := make([][]string, 0, len(bookmarks))
-		for _, b := range bookmarks {
-			rows = append(rows, []string{b.Title, b.Channel})
-		}
 		title := filterTitle(m, " Bookmarks ", len(bookmarks), len(m.Bookmarks))
 		empty := filterEmpty(m, "No bookmarks yet.\n\nPress \"a\" to add one, or Tab for Subscriptions.")
-		return table(effectiveWidth(m), visibleRowBudget(m), title, []string{"Title", "Channel"}, rows, []int{65, 35}, m.Selected, empty)
+		return tableFor(m, budget, bookmarks, m.Selected, title, []string{"Title", "Channel"}, []int{65, 35}, empty,
+			func(b store.Bookmark) []string { return []string{b.Title, b.Channel} })
 	case ViewSubscriptions:
 		subscriptions := narrow(m.Subscriptions, m.Filter, subscriptionFields())
-		rows := make([][]string, 0, len(subscriptions))
-		for _, s := range subscriptions {
-			rows = append(rows, []string{s.Name, s.URL})
-		}
 		title := filterTitle(m, " Subscriptions ", len(subscriptions), len(m.Subscriptions))
 		empty := filterEmpty(m, "No subscriptions yet.\n\nPress \"a\" to add a channel, or Tab for Playlists.")
-		return table(effectiveWidth(m), visibleRowBudget(m), title, []string{"Channel", "URL"}, rows, []int{40, 60}, m.Selected, empty)
+		return tableFor(m, budget, subscriptions, m.Selected, title, []string{"Channel", "URL"}, []int{40, 60}, empty,
+			func(s store.Subscription) []string { return []string{s.Name, s.URL} })
 	case ViewPlaylists:
 		playlists := narrow(m.Playlists, m.Filter, playlistFields())
-		rows := make([][]string, 0, len(playlists))
-		for _, p := range playlists {
-			rows = append(rows, []string{p.Title, p.Channel})
-		}
 		title := filterTitle(m, " Playlists ", len(playlists), len(m.Playlists))
 		empty := filterEmpty(m, "No playlists yet.\n\nPress \"a\" to add a YouTube playlist, or Tab for Locals.")
-		return table(effectiveWidth(m), visibleRowBudget(m), title, []string{"Playlist", "Channel"}, rows, []int{40, 60}, m.Selected, empty)
+		return tableFor(m, budget, playlists, m.Selected, title, []string{"Playlist", "Channel"}, []int{40, 60}, empty,
+			func(p store.Playlist) []string { return []string{p.Title, p.Channel} })
 	case ViewLocals:
 		locals := narrow(m.Locals, m.Filter, localFields())
-		rows := make([][]string, 0, len(locals))
-		for _, l := range locals {
-			rows = append(rows, []string{l.Name, l.Path})
-		}
 		title := filterTitle(m, " Locals ", len(locals), len(m.Locals))
 		empty := filterEmpty(m, "No local directories yet.\n\nPress \"a\" to register one, or Tab for Bookmarks.")
-		return table(effectiveWidth(m), visibleRowBudget(m), title, []string{"Name", "Directory"}, rows, []int{40, 60}, m.Selected, empty)
+		return tableFor(m, budget, locals, m.Selected, title, []string{"Name", "Directory"}, []int{40, 60}, empty,
+			func(l store.Local) []string { return []string{l.Name, l.Path} })
 	default:
 		return warnStyle.Render("No items.")
 	}
@@ -433,35 +423,25 @@ func filterEmpty(m Model, text string) string {
 // carries the Duration/Views columns. Rows are narrowed by the active filter
 // term, matching visibleListWith (local entries match their file name; videos
 // match their title) so the cursor and rendering never diverge.
-func videosBody(m Model) string {
+func videosBody(m Model, budget int) string {
 	title, empty := videosLabels(m)
 	switch {
 	case m.View == ViewLocals:
 		localRows := narrow(m.LocalRows, m.Filter, []func(source.LocalEntry) string{
 			func(e source.LocalEntry) string { return e.Name },
 		})
-		rows := make([][]string, 0, len(localRows))
-		for _, e := range localRows {
-			rows = append(rows, []string{e.Name, localEntryType(e)})
-		}
-		return table(effectiveWidth(m), visibleRowBudget(m), filterTitle(m, title, len(localRows), len(m.LocalRows)),
-			[]string{"Name", "Type"}, rows, []int{80, 20}, m.Selected, filterEmpty(m, empty))
+		return tableFor(m, budget, localRows, m.Selected, filterTitle(m, title, len(localRows), len(m.LocalRows)),
+			[]string{"Name", "Type"}, []int{80, 20}, filterEmpty(m, empty),
+			func(e source.LocalEntry) []string { return []string{e.Name, localEntryType(e)} })
 	case m.VideoTab == source.TabStreams:
 		videos := narrow(m.Videos, m.Filter, videoFields())
-		rows := make([][]string, 0, len(videos))
-		for _, v := range videos {
-			rows = append(rows, []string{v.Title, liveBadge(v.Live)})
-		}
-		return table(effectiveWidth(m), visibleRowBudget(m), filterTitle(m, title, len(videos), len(m.Videos)),
-			[]string{"Title", "Status"}, rows, []int{85, 15}, m.Selected, filterEmpty(m, empty))
+		return tableFor(m, budget, videos, m.Selected, filterTitle(m, title, len(videos), len(m.Videos)),
+			[]string{"Title", "Status"}, []int{85, 15}, filterEmpty(m, empty),
+			func(v source.Video) []string { return []string{v.Title, liveBadge(v.Live)} })
 	default:
 		videos := narrow(m.Videos, m.Filter, videoFields())
-		rows := make([][]string, 0, len(videos))
-		for _, v := range videos {
-			rows = append(rows, videoRow(v))
-		}
-		return table(effectiveWidth(m), visibleRowBudget(m), filterTitle(m, title, len(videos), len(m.Videos)),
-			[]string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.Selected, filterEmpty(m, empty))
+		return tableFor(m, budget, videos, m.Selected, filterTitle(m, title, len(videos), len(m.Videos)),
+			[]string{"Title", "Duration", "Views"}, []int{64, 16, 20}, filterEmpty(m, empty), videoRow)
 	}
 }
 
@@ -486,67 +466,59 @@ func videosLabels(m Model) (title, empty string) {
 // searchBody renders the search results table: Title/Duration/Views over the
 // overlay's own list, narrowed by its own filter term, with its own cursor.
 // The loading state renders an empty table with a hint.
-func searchBody(m Model) string {
+func searchBody(m Model, budget int) string {
 	if m.Mode == ModeSearchInput {
 		return paragraphBox(m, " Search ", "Search YouTube.\n\nType a query below and press Enter.", warnStyle)
 	}
 	if m.Mode == ModeSearchLoading {
 		return paragraphBox(m, " Search ", "Searching for "+m.SearchQuery+"…", infoStyle)
 	}
-	rows := make([][]string, 0, len(m.SearchVideos))
-	for _, v := range visibleSearch(m) {
-		rows = append(rows, videoRow(v))
-	}
+	results := visibleSearch(m)
 	title := " Search results — " + m.SearchQuery + " "
 	empty := "No results."
 	if m.SearchFilter != "" {
-		title = fmt.Sprintf(`Search results — "%s" (%d/%d)`, m.SearchFilter, len(rows), len(m.SearchVideos))
+		title = fmt.Sprintf(`Search results — "%s" (%d/%d)`, m.SearchFilter, len(results), len(m.SearchVideos))
 		empty = fmt.Sprintf(`No matches for "%s".`, m.SearchFilter)
 	}
-	return table(effectiveWidth(m), visibleRowBudget(m), title, []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.SearchSelected, empty)
+	return tableFor(m, budget, results, m.SearchSelected, title, []string{"Title", "Duration", "Views"}, []int{64, 16, 20}, empty, videoRow)
 }
 
 // exploreBody renders the explore recommendations table: the same
 // Title/Duration/Views columns the videos listing uses, over the overlay's own
 // list. The loading state renders an empty table with a hint.
-func exploreBody(m Model) string {
+func exploreBody(m Model, budget int) string {
 	if m.Mode == ModeExploreLoading {
 		return paragraphBox(m, " Explore ", "Loading YouTube recommendations…", infoStyle)
 	}
-	rows := make([][]string, 0, len(m.ExploreVideos))
-	for _, v := range m.ExploreVideos {
-		rows = append(rows, videoRow(v))
-	}
-	return table(effectiveWidth(m), visibleRowBudget(m), " Explore ", []string{"Title", "Duration", "Views"}, rows, []int{64, 16, 20}, m.ExploreSelected,
-		"No recommendations found.\n\nPress Esc to return, then E to try again.")
+	return tableFor(m, budget, m.ExploreVideos, m.ExploreSelected, " Explore ", []string{"Title", "Duration", "Views"}, []int{64, 16, 20},
+		"No recommendations found.\n\nPress Esc to return, then E to try again.", videoRow)
 }
 
 // queueBody renders the queue-manage table: # / Title / Source over the
 // modal's own list, with the modal's own cursor. Local rows are badged so the
 // play-path fork is visible; empty renders a hint.
-func queueBody(m Model) string {
-	rows := make([][]string, 0, len(m.Queue))
-	for _, q := range m.Queue {
-		source := "YouTube"
-		if q.Local {
-			source = "Local"
-		}
-		rows = append(rows, []string{q.Title, source})
-	}
-	return table(effectiveWidth(m), visibleRowBudget(m), " Queue ", []string{"Title", "Source"}, rows, []int{80, 20}, m.QueueSelected,
-		"Queue is empty.\n\nPress \"e\" on a bookmark, video, or file to add it here.")
+func queueBody(m Model, budget int) string {
+	return tableFor(m, budget, m.Queue, m.QueueSelected, " Queue ", []string{"Title", "Source"}, []int{80, 20},
+		"Queue is empty.\n\nPress \"e\" on a bookmark, video, or file to add it here.",
+		func(q store.QueueItem) []string {
+			source := "YouTube"
+			if q.Local {
+				source = "Local"
+			}
+			return []string{q.Title, source}
+		})
 }
 
 // historyBody renders the watch-history table: Title / Played over the
 // modal's own list. Played is the stored played_at rendered as a short date;
 // empty renders a hint.
-func historyBody(m Model) string {
-	rows := make([][]string, 0, len(m.History))
-	for _, h := range m.History {
-		rows = append(rows, []string{h.Title, historyWhen(h.PlayedAt)})
+func historyBody(m Model, budget int) string {
+	if m.HistoryLoading && len(m.History) == 0 {
+		return paragraphBox(m, " History ", "Loading history…", infoStyle)
 	}
-	return table(effectiveWidth(m), visibleRowBudget(m), " History ", []string{"Title", "When"}, rows, []int{80, 20}, m.HistorySelected,
-		"No history yet.\n\nPlay something to see it here.")
+	return tableFor(m, budget, m.History, m.HistorySelected, " History ", []string{"Title", "When"}, []int{80, 20},
+		"No history yet.\n\nPlay something to see it here.",
+		func(h store.HistoryItem) []string { return []string{h.Title, historyWhen(h.PlayedAt)} })
 }
 
 // historyWhen renders a played_at as a compact relative age ("just now",
@@ -624,7 +596,7 @@ func helpBody() string {
 // column. Cells are padded to their column's width (long cells are truncated
 // with an ellipsis) so columns stay aligned whatever the content. An empty
 // list renders the empty message centered in yellow inside the same border.
-func table(width int, maxRows int, title string, headers []string, rows [][]string, widths []int, selected int, empty string) string {
+func table(width int, title string, headers []string, rows [][]string, widths []int, selected int, empty string) string {
 	inner := width - 4 // two border columns plus two padding columns
 	if inner < 10 {
 		inner = 10
@@ -649,25 +621,6 @@ func table(width int, maxRows int, title string, headers []string, rows [][]stri
 		selected = len(rows) - 1
 	}
 
-	// Window the rows to what fits: the list scrolls so the selected row stays
-	// on screen, like ratatui's TableState. The title carries the visible range
-	// so a clipped list is never mistaken for the whole list.
-	total := len(rows)
-	if maxRows > 0 && total > maxRows {
-		start := 0
-		if selected >= maxRows {
-			start = selected - maxRows + 1
-		}
-		if start > total-maxRows {
-			start = total - maxRows
-		}
-		rows = rows[start : start+maxRows]
-		selected -= start
-		if title != "" {
-			title = fmt.Sprintf("%s (%d-%d of %d) ", strings.TrimSpace(title), start+1, start+maxRows, total)
-		}
-	}
-
 	var lines []string
 	if title != "" {
 		lines = append(lines, tableTitleStyle.Render(title))
@@ -684,6 +637,53 @@ func table(width int, maxRows int, title string, headers []string, rows [][]stri
 		}
 	}
 	return box.Render(strings.Join(lines, "\n"))
+}
+
+// rowWindow computes the [start, end) slice of rows visible for a list of
+// total rows with the cursor at selected in a budget of maxRows. The window
+// follows the cursor so the selected row stays on screen, like ratatui's
+// TableState.
+func rowWindow(total, selected, maxRows int) (start, end int) {
+	if total <= 0 {
+		return 0, 0
+	}
+	if maxRows <= 0 || total <= maxRows {
+		return 0, total
+	}
+	if selected < 0 {
+		selected = 0
+	}
+	if selected >= total {
+		selected = total - 1
+	}
+	if selected >= maxRows {
+		start = selected - maxRows + 1
+	}
+	if start > total-maxRows {
+		start = total - maxRows
+	}
+	return start, start + maxRows
+}
+
+// windowTitle appends the visible range to a table title when the window is
+// clipped, so a partially shown list is never mistaken for the whole list.
+func windowTitle(title string, total, start, end int) string {
+	if title == "" || end-start >= total {
+		return title
+	}
+	return fmt.Sprintf("%s (%d-%d of %d) ", strings.TrimSpace(title), start+1, end, total)
+}
+
+// tableFor windows items to the visible budget and formats only the rows that
+// will actually be drawn — a 10k-row history must not pay for 10k formatted
+// rows every frame — then hands the windowed rows to table.
+func tableFor[T any](m Model, budget int, items []T, selected int, title string, headers []string, widths []int, empty string, row func(T) []string) string {
+	start, end := rowWindow(len(items), selected, budget)
+	rows := make([][]string, 0, end-start)
+	for _, it := range items[start:end] {
+		rows = append(rows, row(it))
+	}
+	return table(effectiveWidth(m), windowTitle(title, len(items), start, end), headers, rows, widths, selected-start, empty)
 }
 
 // scaleWidths turns percentage shares into concrete column widths totaling at

@@ -24,18 +24,63 @@ import (
 
 // openHistory opens the watch-history modal, remembering the mode to restore
 // on Esc and refreshing the list so a play recorded since mount shows in
-// order (playmark's open_history/1).
+// order (playmark's open_history/1). The list read is spawned rather than run
+// inline — a large history takes tens of ms to scan from SQLite, and Update
+// must not block — and commitHistoryLoaded fills it in when it lands.
 func openHistory(m Model) (Model, tea.Cmd) {
-	history, err := m.Deps.History.List()
-	if err != nil {
-		return setErrorStatus(m, "Could not load history: "+err.Error())
-	}
-	m.History = history
-	m.HistorySelected = clampIndex(m.HistorySelected, len(history))
 	m.HistoryReturn = m.Mode
 	m.Mode = ModeHistory
 	m.Status = nil
 	m.StatusKind = ""
+	m.HistorySelected = clampIndex(m.HistorySelected, len(m.History))
+	ref := newRef()
+	m.HistoryRequestRef = ref
+	m.HistoryLoading = true
+	deps := m.Deps
+	return m, spawn(ref, func() tea.Msg {
+		items, err := deps.History.List()
+		return historyLoadedMsg{Items: items, Err: err}
+	})
+}
+
+// commitHistoryLoaded folds a finished history read into the model. A stale
+// ref (a newer open superseded this read) is dropped. On error the modal
+// closes back to where it was opened from and the reason lands in the footer,
+// matching what the old inline read did.
+func commitHistoryLoaded(m Model, msg historyLoadedMsg) (Model, tea.Cmd) {
+	if msg.Ref != m.HistoryRequestRef {
+		return m, nil
+	}
+	m.HistoryLoading = false
+	if msg.Err != nil {
+		if m.Mode == ModeHistory {
+			m.Mode = m.HistoryReturn
+		}
+		return setErrorStatus(m, "Could not load history: "+msg.Err.Error())
+	}
+	// A play recorded while the read was in flight left a row in m.History
+	// (provisional, or already replaced by its persisted form) that the read
+	// may not include; keep those rows ahead of the loaded list instead of
+	// dropping the new play. On a collision the newer PlayedAt wins.
+	loaded := make(map[string]int, len(msg.Items))
+	for i, it := range msg.Items {
+		loaded[it.URL] = i
+	}
+	var ahead []store.HistoryItem
+	for _, it := range m.History {
+		if i, ok := loaded[it.URL]; ok {
+			if it.PlayedAt.After(msg.Items[i].PlayedAt) {
+				msg.Items[i] = it
+			}
+			continue
+		}
+		ahead = append(ahead, it)
+	}
+	if len(ahead) > 0 {
+		msg.Items = append(ahead, msg.Items...)
+	}
+	m.History = msg.Items
+	m.HistorySelected = clampIndex(m.HistorySelected, len(m.History))
 	return m, nil
 }
 

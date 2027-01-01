@@ -257,7 +257,7 @@ func TestInitQueueAndHistoryLoaded(t *testing.T) {
 	queue := []store.QueueItem{{ID: 1, Position: 0, Title: "Q", URL: "https://youtu.be/q"}}
 	history := []store.HistoryItem{{ID: 1, Title: "H", URL: "https://youtu.be/h"}}
 
-	m, _ := Init(Deps{
+	m, cmd := Init(Deps{
 		Bookmarks:     fakeBookmarkStore{},
 		Subscriptions: fakeSubscriptionStore{},
 		Playlists:     fakePlaylistStore{},
@@ -265,6 +265,7 @@ func TestInitQueueAndHistoryLoaded(t *testing.T) {
 		Queue:         &fakeQueueStore{items: queue},
 		History:       fakeHistoryStore{items: history},
 	})
+	m, _ = m.Update(runCmd(t, cmd))
 
 	if len(m.Queue) != 1 || m.Queue[0] != queue[0] {
 		t.Errorf("Queue = %v, want %v", m.Queue, queue)

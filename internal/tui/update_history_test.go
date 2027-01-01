@@ -19,7 +19,7 @@ func historyModel(t *testing.T, items []store.HistoryItem) Model {
 
 func TestOpenHistoryFromBrowseMode(t *testing.T) {
 	m := browseModel(t, Deps{})
-	h, _ := openHistory(m)
+	h := openHistoryLoaded(t, m)
 
 	if h.Mode != ModeHistory {
 		t.Errorf("Mode = %v, want ModeHistory", h.Mode)
@@ -33,7 +33,7 @@ func TestHistoryEscRestoresSavedMode(t *testing.T) {
 	m := historyModel(t, []store.HistoryItem{
 		{ID: 1, Title: "A", URL: "https://youtu.be/a", PlayedAt: time.Now()},
 	})
-	h, _ := openHistory(m)
+	h := openHistoryLoaded(t, m)
 
 	h2, _ := h.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if h2.Mode != ModeList {
@@ -46,7 +46,7 @@ func TestHistoryQQuits(t *testing.T) {
 		{ID: 1, Title: "A", URL: "https://youtu.be/a", PlayedAt: time.Now()},
 	})
 	m.Mode = ModeExplore
-	h, _ := openHistory(m)
+	h := openHistoryLoaded(t, m)
 
 	_, cmd := h.Update(key("q"))
 	if cmd == nil {
@@ -64,7 +64,7 @@ func TestHistoryEnterReplaysSelected(t *testing.T) {
 	})
 	m.Deps.Player = player
 
-	h, _ := openHistory(m)
+	h := openHistoryLoaded(t, m)
 	h2, cmd := h.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd != nil {
 		runCmd(t, cmd)
@@ -87,7 +87,7 @@ func TestHistoryReplayLocalItemForksLocalPath(t *testing.T) {
 	})
 	m.Deps.Player = player
 
-	h, _ := openHistory(m)
+	h := openHistoryLoaded(t, m)
 	_, cmd := h.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if cmd != nil {
 		runCmd(t, cmd)
@@ -104,7 +104,7 @@ func TestHistoryEnqueueTailAndNext(t *testing.T) {
 	})
 	m.Deps.Queue = qs
 
-	h, _ := openHistory(m)
+	h := openHistoryLoaded(t, m)
 	h2, _ := h.Update(key("e"))
 	h3, _ := h2.Update(key("n"))
 
@@ -127,7 +127,7 @@ func TestHistoryRemoveStagedBehindConfirm(t *testing.T) {
 	m := historyModel(t, nil)
 	m.Deps.History = hs
 
-	h, _ := openHistory(m)
+	h := openHistoryLoaded(t, m)
 	h.QueueSelected = 0
 	h.HistorySelected = 1 // on B
 
@@ -159,7 +159,7 @@ func TestHistoryClearStagedBehindConfirm(t *testing.T) {
 	m := historyModel(t, nil)
 	m.Deps.History = hs
 
-	h, _ := openHistory(m)
+	h := openHistoryLoaded(t, m)
 	h2, _ := h.Update(key("c"))
 	if h2.Mode != ModeConfirm {
 		t.Fatalf("Mode after c = %v, want ModeConfirm", h2.Mode)
@@ -179,7 +179,7 @@ func TestHistoryClearStagedBehindConfirm(t *testing.T) {
 
 func TestHistoryClearEmptyHints(t *testing.T) {
 	m := historyModel(t, nil)
-	h, _ := openHistory(m)
+	h := openHistoryLoaded(t, m)
 
 	h2, _ := h.Update(key("c"))
 	if h2.Mode != ModeHistory {

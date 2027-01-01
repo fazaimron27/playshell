@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/fazaimron27/playshell/internal/source"
+	"github.com/fazaimron27/playshell/internal/store"
 )
 
 // This file is the async plumbing: every operation that shells out, hits the
@@ -49,6 +50,21 @@ func spawn(ref string, work func() tea.Msg) tea.Cmd {
 }
 
 // --- result messages ----------------------------------------------------------
+
+// historyLoadedMsg reports the watch-history list read from the store. The
+// read runs off Update because a large history takes tens of ms to scan from
+// SQLite (10k rows ~25ms); the modal opens immediately and fills in when this
+// lands, and a superseded read is dropped by the ref guard.
+type historyLoadedMsg struct {
+	Ref   string
+	Items []store.HistoryItem
+	Err   error
+}
+
+func (r historyLoadedMsg) withRef(ref string) tea.Msg {
+	r.Ref = ref
+	return r
+}
 
 // channelResult reports a channel-tab load: Videos for the Videos/Streams
 // tabs, Playlists for the Playlists tab. Exactly one payload is set on

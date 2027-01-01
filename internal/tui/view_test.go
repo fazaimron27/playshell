@@ -700,7 +700,10 @@ func TestQueueAndHistoryModesRender(t *testing.T) {
 	if !strings.Contains(out, "First video") {
 		t.Errorf("queue render missing row:\n%s", out)
 	}
-	h, _ := m.Update(key("H"))
+	h, hcmd := m.Update(key("H"))
+	if hcmd != nil {
+		h, _ = h.Update(hcmd())
+	}
 	out = View(h)
 	if !strings.Contains(out, "History") {
 		t.Errorf("history render missing section:\n%s", out)

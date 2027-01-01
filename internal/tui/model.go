@@ -284,12 +284,14 @@ type Model struct {
 
 	// Queue and history store content outright; the modals keep their own
 	// cursor and return mode so opening them doesn't disturb the base cursor.
-	Queue           []store.QueueItem
-	QueueSelected   int
-	QueueReturn     Mode
-	History         []store.HistoryItem
-	HistorySelected int
-	HistoryReturn   Mode
+	Queue             []store.QueueItem
+	QueueSelected     int
+	QueueReturn       Mode
+	History           []store.HistoryItem
+	HistorySelected   int
+	HistoryReturn     Mode
+	HistoryRequestRef string
+	HistoryLoading    bool
 
 	// The videos listing (channel uploads, playlist entries, local folders).
 	Videos            []source.Video
@@ -444,11 +446,6 @@ func Init(deps Deps) (Model, tea.Cmd) {
 			m.Queue = q
 			return err
 		}},
-		{"history", func() error {
-			h, err := deps.History.List()
-			m.History = h
-			return err
-		}},
 	}
 
 	for _, step := range steps {
@@ -459,5 +456,15 @@ func Init(deps Deps) (Model, tea.Cmd) {
 		}
 	}
 
-	return m, nil
+	// History is loaded asynchronously: it is the one list that grows without
+	// bound, and a synchronous read of a large log would stall startup on the
+	// UI goroutine.
+	ref := newRef()
+	m.HistoryRequestRef = ref
+	m.HistoryLoading = true
+	historyCmd := spawn(ref, func() tea.Msg {
+		h, err := deps.History.List()
+		return historyLoadedMsg{Items: h, Err: err}
+	})
+	return m, historyCmd
 }

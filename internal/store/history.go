@@ -67,9 +67,42 @@ func formatTimestamp(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// parseTimestamp reads back what formatTimestamp wrote.
+// parseTimestamp reads back what formatTimestamp wrote. The common shape
+// ("2006-01-02T15:04:05Z", exactly what formatTimestamp writes) is parsed by
+// hand — time.Parse costs ~2µs a row, which made a 10k-row history load take
+// ~20ms on the UI goroutine — and anything else (fractional seconds, an
+// offset) falls back to time.Parse.
 func parseTimestamp(s string) (time.Time, error) {
+	if len(s) == 20 && s[4] == '-' && s[7] == '-' && s[10] == 'T' && s[13] == ':' && s[16] == ':' && s[19] == 'Z' {
+		y, ok1 := parseDigits(s[0:4])
+		mo, ok2 := parseDigits(s[5:7])
+		d, ok3 := parseDigits(s[8:10])
+		h, ok4 := parseDigits(s[11:13])
+		mi, ok5 := parseDigits(s[14:16])
+		se, ok6 := parseDigits(s[17:19])
+		if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 &&
+			mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h <= 23 && mi <= 59 && se <= 60 {
+			return time.Date(y, time.Month(mo), d, h, mi, se, 0, time.UTC), nil
+		}
+	}
 	return time.Parse(time.RFC3339, s)
+}
+
+// parseDigits parses a non-empty run of ASCII digits, rejecting signs and
+// spaces so a malformed timestamp falls back to time.Parse's error.
+func parseDigits(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, true
 }
 
 // HistoryStore is the CRUD context over the history_items table.
